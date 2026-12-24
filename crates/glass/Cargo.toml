@@ -1,0 +1,21 @@
+[package]
+name = "gitnewton-glass"
+description = "Liquid glass for GPUI, drawn on the graphics chip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+gpui.workspace = true
+gpui_renderer_d3d11.workspace = true
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[build-dependencies]
+find-msvc-tools = "0.1.11"

@@ -1,0 +1,26 @@
+[package]
+name = "gitnewton"
+description = "A fast, light desktop app for daily Git and GitHub work"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gitnewton-core.workspace = true
+gitnewton-glass.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+raw-window-handle = "0.6"
+
+# Opens real (hidden) windows, which Windows only allows on the main thread.
+[[test]]
+name = "images"
+harness = false

@@ -1,0 +1,5 @@
+[toolchain]
+# GPUI 0.3.0 needs Rust 1.100 or newer.
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

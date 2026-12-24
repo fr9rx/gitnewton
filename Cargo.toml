@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/glass", "crates/window"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+gitnewton-core = { path = "crates/core" }
+gitnewton-glass = { path = "crates/glass" }
+# Every GPUI crate stays at exactly this version: two of them are our own copies in vendor/.
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui_renderer_d3d11 = "=0.3.0"
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
+[profile.release]
+strip = "debuginfo"

@@ -1,0 +1,135 @@
+//! Paints the branch tree: the glass, then the names on top of it.
+
+use std::sync::Arc;
+
+use gitnewton_core::tree::Tree;
+use gitnewton_glass::{Disc, TreeLight, TreeShape, TreeView, Tube, paint_tree};
+use gpui::{
+    App, Bounds, FontWeight, Pixels, SharedString, TextAlign, TextRun, Window, font, point, px, rgb,
+};
+
+use crate::{SANS, ink};
+
+/// Text that belongs to a place in the tree.
+struct Label {
+    text: SharedString,
+    /// Start of the baseline, in tree units.
+    at: [f32; 2],
+    branch: usize,
+    color: Option<u32>,
+    size: f32,
+    weight: FontWeight,
+}
+
+/// The parts of a tree's picture that stay the same from frame to frame.
+pub struct TreePicture {
+    shape: TreeShape,
+    labels: Vec<Label>,
+}
+
+impl TreePicture {
+    pub fn new(tree: &Tree) -> Self {
+        let tubes = tree
+            .pieces
+            .iter()
+            .map(|piece| Tube {
+                from: piece.from,
+                to: piece.to,
+                branch: piece.branch,
+                group: tree.groups[piece.branch as usize],
+            })
+            .collect();
+        let mut ends = vec![None; tree.branches.len()];
+        let mut discs = Vec::with_capacity(tree.commits.len());
+        for (index, commit) in tree.commits.iter().enumerate() {
+            let center = tree.position(index);
+            discs.push(Disc {
+                center,
+                branch: commit.branch as u32,
+            });
+            let (_, last) = ends[commit.branch].get_or_insert((center, center));
+            *last = center;
+        }
+        let mut labels = Vec::new();
+        for (index, branch) in tree.branches.iter().enumerate() {
+            let Some((first, last)) = ends[index] else {
+                continue;
+            };
+            let below = if branch.name_above { -42.0 } else { 58.0 };
+            labels.push(Label {
+                text: branch.name.clone().into(),
+                at: [first[0] - 25.0, first[1] + below],
+                branch: index,
+                color: Some(branch.color),
+                size: 23.0,
+                weight: FontWeight::BOLD,
+            });
+            if branch.here {
+                labels.push(Label {
+                    text: "You are here".into(),
+                    at: [last[0] + 40.0, last[1] + 6.0],
+                    branch: index,
+                    color: None,
+                    size: 16.0,
+                    weight: FontWeight::MEDIUM,
+                });
+            }
+        }
+        Self {
+            shape: TreeShape { tubes, discs },
+            labels,
+        }
+    }
+}
+
+/// One frame of the tree.
+pub struct TreeFrame {
+    pub picture: Arc<TreePicture>,
+    pub view: TreeView,
+    /// The zoom that text is laid out for. While zooming it lags behind the view and the
+    /// text is scaled, so no new letter sizes are made for frames that pass by.
+    pub text_zoom: f64,
+    pub light: TreeLight,
+    /// Per branch.
+    pub name_opacity: Box<dyn Fn(usize) -> f32>,
+}
+
+impl TreeFrame {
+    pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        paint_tree(window, bounds, &self.picture.shape, self.view, &self.light);
+
+        let (zoom, text_zoom) = (self.view.zoom, self.text_zoom);
+        let right: f32 = bounds.right().into();
+        let bottom: f32 = bounds.bottom().into();
+        for label in &self.picture.labels {
+            let x = (label.at[0] as f64 * zoom + self.view.x) as f32;
+            let y = (label.at[1] as f64 * zoom + self.view.y) as f32;
+            if !(-600.0..right).contains(&x) || !(-20.0..bottom + 40.0).contains(&y) {
+                continue;
+            }
+            let color = label.color.map_or(ink(), rgb);
+            let run = TextRun {
+                len: label.text.len(),
+                font: gpui::Font {
+                    weight: label.weight,
+                    ..font(SANS)
+                },
+                color: gpui::Hsla::from(color).opacity((self.name_opacity)(label.branch)),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let size = px(label.size * text_zoom as f32);
+            let line = window
+                .text_system()
+                .shape_line(label.text.clone(), size, &[run], None);
+            let start = point(px(x), px(y));
+            let height = line.ascent + line.descent;
+            let top_left = start - point(px(0.0), line.ascent);
+            window.with_text_transformation((zoom / text_zoom) as f32, start, |window| {
+                line.paint(top_left, height, TextAlign::Left, None, window, cx)
+                    .ok();
+            });
+        }
+    }
+}
