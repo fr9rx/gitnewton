@@ -1,6 +1,6 @@
 # gitnewton v1: spec
 
-Status: confirmed by the owner on 2026-12-24. Nothing is built yet.
+Status: confirmed by the owner on 2026-12-24. Progress is in `TASKS.md`.
 
 ## Purpose
 
@@ -146,7 +146,7 @@ otherwise, this wins:
   between the first two points, or on the first when there is only one.
 - The Newton effect needs glass, so it is gone from the tree. The last version with it is
   commit `948ec16`.
-- The owner is still tuning the looks. Step 1 starts after they approve.
+- The owner approved these looks on 2026-12-24, and step 1 was started.
 
 The owner approved the design on 2026-12-24: the clickable mockup in `mockups/index.html` is
 how the branch view must look and move. Match it. Open it in Chrome or Edge. Where this text

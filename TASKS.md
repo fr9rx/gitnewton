@@ -3,10 +3,11 @@
 ## In progress
 
 - gitnewton v1: [spec](specs/gitnewton-v1.md)
-  - [ ] Step 0: glass test, with our pinned GPUI and glass renderer. Built and measured:
-        [report](docs/step-0-glass-test.md). The owner likes the glass panels and asked for
-        flat, thinner branches and commits. Built; waiting for the owner to approve the looks
-  - [ ] Step 1: local Git and the branch tree
+  - [x] Step 0: glass test, with our pinned GPUI and glass renderer:
+        [report](docs/step-0-glass-test.md). The owner approved the looks, with flat, thinner
+        branches and commits
+  - [ ] Step 1: local Git and the branch tree. Built, tested and measured:
+        [report](docs/step-1-local-git.md). Waiting for the owner to try it
   - [ ] Step 2: pull requests
   - [ ] Step 3: issues and notifications
   - [ ] Step 4: CI
