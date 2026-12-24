@@ -19,8 +19,9 @@ use anyhow::{Context as _, Result, bail, ensure};
 use gitnewton::workspace::{Dialog, DiffState, Options, Source, Workspace};
 use gitnewton_core::read::{Change, Kind};
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, EntityInputHandler as _, QuitMode,
-    Window, WindowBounds, WindowOptions, point, prelude::*, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, EntityInputHandler as _, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, QuitMode, Window,
+    WindowBounds, WindowOptions, point, prelude::*, px, size,
 };
 
 fn main() {
@@ -136,6 +137,60 @@ impl User {
                 anyhow::Ok(())
             })
         })?
+    }
+
+    /// Presses and releases the mouse, as Windows would report it. The place is worked out
+    /// from the window's width and height.
+    fn clicks(&self, place: impl FnOnce(f32, f32) -> (f32, f32), cx: &mut AsyncApp) -> Result<()> {
+        cx.update(|cx| {
+            self.window.update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let size = window.viewport_size();
+                let (x, y) = place(size.width.into(), size.height.into());
+                let position = point(px(x), px(y));
+                let button = MouseButton::Left;
+                let move_there = MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseMove(move_there), cx);
+                window.draw(cx).clear(cx);
+                let press = MouseDownEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseDown(press), cx);
+                let release = MouseUpEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseUp(release), cx);
+            })
+        })
+    }
+
+    fn presses(&self, keys: &[&'static str], cx: &mut AsyncApp) -> Result<()> {
+        for key in keys {
+            let key = Keystroke::parse(key)?;
+            cx.update(|cx| {
+                self.window.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(key, cx);
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    fn message(&self, cx: &mut AsyncApp) -> String {
+        cx.update(|cx| {
+            let field = self.view.read(cx).message.clone();
+            field.map_or_else(String::new, |field| field.read(cx).text().to_owned())
+        })
     }
 
     fn types(&self, text: &str, message: bool, cx: &mut AsyncApp) -> Result<()> {
@@ -361,9 +416,17 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
         has(view, "list.rs", |c| c.staged == Some(Kind::Modified))
     })
     .await?;
+    // The keyboard goes to the field that was clicked.
+    user.rests(cx).await?;
+    user.clicks(|w, h| (w - 300.0, h - 122.0), cx)?;
+    user.presses(&["h", "i", "enter", "o"], cx)?;
+    ensure!(user.message(cx) == "hi\no", "{:?}", user.message(cx));
+    user.presses(&["ctrl-z", "left", "shift-left", "backspace"], cx)?;
+    ensure!(user.message(cx) == "h\n", "{:?}", user.message(cx));
+    user.presses(&["ctrl-a", "backspace"], cx)?;
     user.types("Count with a digit\n\nIt is shorter.", true, cx)?;
     user.picture("6_ready_to_commit", cx)?;
-    user.does(cx, |view, _, cx| view.commit_staged(cx))?;
+    user.clicks(|w, h| (w - 104.0, h - 52.0), cx)?;
     user.sees(cx, "the new commit", |view| {
         view.motion.tree.commits.len() == 10
     })
@@ -388,18 +451,27 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     })
     .await?;
     user.picture("8_discard", cx)?;
+    // A click inside does nothing, one outside closes the question.
+    user.clicks(|w, h| (w / 2.0 - 200.0, h / 2.0 + 160.0), cx)?;
+    user.sees(cx, "the same question", |view| view.dialog.is_some())
+        .await?;
+    user.clicks(|_, h| (300.0, h - 60.0), cx)?;
+    user.sees(cx, "no question", |view| view.dialog.is_none())
+        .await?;
     ensure!(repo.join("ideas.txt").exists(), "asking changes nothing");
-    user.does(cx, |view, _, cx| view.confirm(cx))?;
+    user.does(cx, |view, _, cx| {
+        view.ask_discard(view.changes().to_vec(), cx)
+    })?;
+    user.sees(cx, "a question", |view| view.dialog.is_some())
+        .await?;
+    user.clicks(|w, h| (w / 2.0 + 274.0, h / 2.0 + 160.0), cx)?;
     user.sees(cx, "no changes", |view| view.changes().is_empty())
         .await?;
     ensure!(repo.join("search.rs").exists() && !repo.join("ideas.txt").exists());
 
     // Push, then make a branch.
     user.rests(cx).await?;
-    user.does(cx, |view, _, cx| {
-        let main = view.current().cloned().expect("on main");
-        view.push(main, cx);
-    })?;
+    user.clicks(|w, _| (w - 215.0, 41.0), cx)?;
     user.sees(cx, "nothing left to push", |view| {
         let up = view.current().and_then(|branch| branch.upstream.clone());
         up.is_some_and(|up| up.ahead == 0)
@@ -421,14 +493,15 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     user.rests(cx).await?;
 
     // The menu of another branch, and deleting it.
-    user.does(cx, |view, _, cx| {
-        let open = view.open.as_ref().expect("opened above");
-        let branch = open.branches.iter().find(|b| b.name == "dark-mode");
-        view.dialog = Some(Dialog::Branch(branch.cloned().expect("made above")));
-        cx.notify();
-    })?;
+    user.clicks(|_, _| (208.0, 295.0), cx)?;
+    user.sees(
+        cx,
+        "the menu",
+        |view| matches!(&view.dialog, Some(Dialog::Branch(branch)) if branch.name == "dark-mode"),
+    )
+    .await?;
     user.picture("10_branch_menu", cx)?;
-    user.does(cx, |view, _, cx| view.ask_delete("dark-mode".into(), cx))?;
+    user.clicks(|w, h| (w / 2.0 - 100.0, h / 2.0 + 90.0), cx)?;
     user.sees(
         cx,
         "a question",
@@ -444,13 +517,90 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     .await?;
     user.rests(cx).await?;
 
-    // An error is Git's own text, and a question never outlives its repo.
+    // A branch that follows main must not be pushed into it without asking.
+    let args = ["switch", "--quiet", "--create", "sync", "origin/main"];
+    git(&repo, &args)?;
+    commit(&repo, "sync.rs", "sync\n", "Sync notes")?;
+    let main_before = git(&remote, &["rev-parse", "main"])?;
+    user.does(cx, |view, _, cx| view.refresh(cx))?;
+    user.sees(cx, "the branch", |view| {
+        view.current().is_some_and(|branch| branch.name == "sync")
+    })
+    .await?;
+    user.clicks(|w, _| (w - 215.0, 41.0), cx)?;
+    user.sees(cx, "where to push", |view| {
+        matches!(&view.dialog, Some(Dialog::PushWhere { .. }))
+    })
+    .await?;
+    user.picture("12_push_where", cx)?;
+    user.clicks(|w, h| (w / 2.0 + 150.0, h / 2.0 + 62.0), cx)?;
+    user.sees(cx, "it is pushed", |view| {
+        let up = view.current().and_then(|branch| branch.upstream.clone());
+        up.is_some_and(|up| up.ahead == 0)
+    })
+    .await?;
+    ensure!(git(&remote, &["rev-parse", "main"])? == main_before);
+    ensure!(git(&remote, &["rev-parse", "sync"])? == git(&repo, &["rev-parse", "sync"])?);
+    user.rests(cx).await?;
+
+    // A staged version that is nowhere else is not thrown away without asking.
+    fs::write(repo.join("sync.rs"), "staged\n")?;
+    git(&repo, &["add", "sync.rs"])?;
+    fs::write(repo.join("sync.rs"), "later\n")?;
+    user.does(cx, |view, _, cx| view.refresh(cx))?;
+    user.sees(cx, "both versions", |view| {
+        has(view, "sync.rs", |c| {
+            c.staged.is_some() && c.unstaged.is_some()
+        })
+    })
+    .await?;
+    user.does(cx, |view, _, cx| view.unstage(view.changes().to_vec(), cx))?;
+    user.sees(cx, "a question", |view| {
+        matches!(&view.dialog, Some(Dialog::DropStaged(..)))
+    })
+    .await?;
+    user.picture("13_unstage", cx)?;
+    user.does(cx, |view, _, cx| view.confirm(cx))?;
+    user.sees(cx, "nothing staged", |view| {
+        has(view, "sync.rs", |c| c.staged.is_none())
+    })
+    .await?;
+    ensure!(fs::read_to_string(repo.join("sync.rs"))? == "later\n");
+    user.rests(cx).await?;
+
+    // Closing a dialog also stops the question that was on its way.
+    user.does(cx, |view, window, cx| {
+        view.ask_discard(view.changes().to_vec(), cx);
+        view.close_dialog(window, cx);
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(400))
+        .await;
+    ensure!(cx.update(|cx| user.view.read(cx).dialog.is_none()));
+
+    // A folder that can't be opened says so, and the open repo stays.
+    let nothing = place.join("nothing");
+    user.does(cx, |view, _, cx| view.open_folder(nothing, cx))?;
+    user.sees(cx, "an error", |view| {
+        view.open.is_some() && view.notice.as_ref().is_some_and(|notice| notice.error)
+    })
+    .await?;
+
+    git(&repo, &["restore", "sync.rs"])?;
+    git(&repo, &["switch", "--quiet", "export"])?;
+    user.does(cx, |view, _, cx| view.refresh(cx))?;
+    user.sees(cx, "a clean repo", |view| {
+        view.changes().is_empty() && view.current().is_some_and(|b| b.name == "export")
+    })
+    .await?;
+
+    // An error is in plain words, and a question never outlives its repo.
     user.does(cx, |view, _, cx| view.pull(cx))?;
     user.sees(cx, "Git's error", |view| {
         view.notice.as_ref().is_some_and(|notice| notice.error)
     })
     .await?;
-    user.picture("12_error", cx)?;
+    user.picture("14_error", cx)?;
     user.rests(cx).await?;
     fs::write(repo.join("list.rs"), "changed\n")?;
     let other = place.join("other");
@@ -477,7 +627,7 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     let asks = cx.update(|cx| user.view.read(cx).dialog.is_some());
     ensure!(!asks, "the question about the first repo is gone");
     user.does(cx, |view, _, cx| view.confirm(cx))?;
-    user.picture("13_no_commits", cx)?;
+    user.picture("15_no_commits", cx)?;
     ensure!(fs::read_to_string(other.join("list.rs"))? == "keep me\n");
     ensure!(fs::read_to_string(repo.join("list.rs"))? == "changed\n");
 

@@ -376,7 +376,7 @@ impl Field {
 
     // ---- Windows counts in UTF-16
 
-    fn from_utf16(&self, range: &Range<usize>) -> Range<usize> {
+    fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
         let offset = |wanted: usize| {
             let mut count = 0;
             let mut letters = self.text.char_indices();
@@ -399,7 +399,7 @@ impl Field {
     fn replace(&mut self, range: Option<Range<usize>>, text: &str) -> Range<usize> {
         self.remember();
         let range = range
-            .map(|range| self.from_utf16(&range))
+            .map(|range| self.range_from_utf16(&range))
             .or(self.marked.take())
             .unwrap_or(self.selected.clone());
         self.text = format!(
@@ -420,7 +420,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.from_utf16(&range);
+        let range = self.range_from_utf16(&range);
         actual.replace(self.to_utf16(&range));
         Some(self.text[range].to_owned())
     }
@@ -443,7 +443,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected = self.from_utf16(&range);
+        self.selected = self.range_from_utf16(&range);
         self.reversed = false;
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
@@ -493,7 +493,7 @@ impl EntityInputHandler for Field {
         let length = text.encode_utf16().count();
         self.selected = selected.map_or(new.end..new.end, |selected| {
             let inside = |at: usize| start + at.min(length);
-            self.from_utf16(&(inside(selected.start)..inside(selected.end)))
+            self.range_from_utf16(&(inside(selected.start)..inside(selected.end)))
         });
         self.reversed = false;
         window.notify_text_input_changed(&self.focus);
@@ -508,7 +508,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = self.from_utf16(&range);
+        let range = self.range_from_utf16(&range);
         let at = bounds.origin + self.position(range.start) - point(px(0.0), self.scrolled);
         Some(Bounds::new(at, size(px(2.0), px(LINE))))
     }

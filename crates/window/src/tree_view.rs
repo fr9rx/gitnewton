@@ -1,6 +1,6 @@
 //! Paints the branch tree: lines and points, then the names on top of them.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 use gitnewton_core::tree::{Mark, Tree};
 use gitnewton_glass::{Disc, Line, TreeLight, TreeShape, TreeView, paint_tree};
@@ -168,23 +168,6 @@ impl TreePicture {
             labels,
         }
     }
-
-    /// Measures where the branch names are, for pointing at them.
-    pub fn names(&self, window: &Window) -> Vec<NameBox> {
-        let names = self.labels.iter().filter(|label| label.color.is_some());
-        names
-            .map(|label| {
-                let line = label.shape(1.0, 1.0, window);
-                let width = f32::from(line.width);
-                let (x, y) = (label.place.start(width) as f64, label.y as f64);
-                NameBox {
-                    branch: label.branch,
-                    low: [x, y - f32::from(line.ascent) as f64],
-                    high: [x + width as f64, y + f32::from(line.descent) as f64],
-                }
-            })
-            .collect()
-    }
 }
 
 /// One label per commit that something points at, on the side where no branch name is.
@@ -254,7 +237,11 @@ pub struct TreeFrame {
     pub light: TreeLight,
     /// Per branch.
     pub name_opacity: Box<dyn Fn(usize) -> f32>,
+    /// Filled with the places of the names that are painted, for pointing at them.
+    pub names: Names,
 }
+
+pub type Names = Rc<RefCell<Vec<NameBox>>>;
 
 impl TreeFrame {
     pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -263,6 +250,8 @@ impl TreeFrame {
         let (zoom, text_zoom) = (self.view.zoom, self.text_zoom);
         let right: f32 = bounds.right().into();
         let bottom: f32 = bounds.bottom().into();
+        let mut names = self.names.borrow_mut();
+        names.clear();
         for label in &self.picture.labels {
             let to_window = |x: f32| (x as f64 * zoom + self.view.x) as f32;
             let y = (label.y as f64 * zoom + self.view.y) as f32;
@@ -274,8 +263,20 @@ impl TreeFrame {
             let opacity = (self.name_opacity)(label.branch);
             let line = label.shape(text_zoom as f32, opacity, window);
             let width = f32::from(line.width) / text_zoom as f32;
-            let start = point(px(to_window(label.place.start(width))), px(y));
+            let start_x = label.place.start(width);
+            let start = point(px(to_window(start_x)), px(y));
             let height = line.ascent + line.descent;
+            if label.color.is_some() {
+                let (x, y) = (start_x as f64, label.y as f64);
+                names.push(NameBox {
+                    branch: label.branch,
+                    low: [x, y - f32::from(line.ascent) as f64 / text_zoom],
+                    high: [
+                        x + width as f64,
+                        y + f32::from(line.descent) as f64 / text_zoom,
+                    ],
+                });
+            }
             let top_left = start - point(px(0.0), line.ascent);
             if label.plate {
                 let unit = zoom as f32;

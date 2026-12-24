@@ -78,6 +78,7 @@ impl Workspace {
             text_zoom: self.text_zoom,
             light: self.motion.light(),
             name_opacity: Box::new(move |branch| opacities[branch]),
+            names: self.names.clone(),
         };
         div()
             .id("tree")
@@ -161,6 +162,7 @@ impl Workspace {
         };
         let status = &open.snapshot.status;
         let state = match (&status.branch, self.current()) {
+            _ if status.rebasing => "In the middle of a rebase".to_owned(),
             (None, _) => "No branch, on one commit".to_owned(),
             (Some(branch), None) => format!("{branch}, no commits yet"),
             (Some(_), Some(branch)) => match &branch.upstream {
@@ -180,7 +182,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|row| row.bg(rgba(0xffffff21)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.dialog = Some(Dialog::Repos);
+                        this.show_dialog(Some(Dialog::Repos));
                         cx.notify();
                     }))
                     .child(name(open.repo.name().into()))
@@ -313,7 +315,7 @@ impl Workspace {
                             .child(quiet_button("menu", "•••", move |_, _, cx| {
                                 cx.stop_propagation();
                                 menu.update(cx, |this, cx| {
-                                    this.dialog = Some(Dialog::Branch(asked.clone()));
+                                    this.show_dialog(Some(Dialog::Branch(asked.clone())));
                                     cx.notify();
                                 });
                             })),

@@ -6,8 +6,9 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
+    time::Duration,
 };
 
 /// More output than this is cut off, so a huge file can't fill the memory.
@@ -110,6 +111,8 @@ pub struct Output {
     pub code: i32,
     /// There was more, but it was cut off.
     pub cut: bool,
+    /// What Git said beside its output, also when it succeeded.
+    pub notes: Vec<u8>,
 }
 
 impl Git {
@@ -156,6 +159,7 @@ impl Git {
             limit: MOST_OUTPUT,
             locks: true,
             network: false,
+            paths: false,
         }
     }
 }
@@ -170,9 +174,17 @@ pub struct Call<'a> {
     limit: usize,
     locks: bool,
     network: bool,
+    paths: bool,
 }
 
 impl Call<'_> {
+    /// It is given paths, which are never patterns. Not for commands that run hooks: a
+    /// hook would inherit this, and its own patterns would stop working.
+    pub fn paths(mut self) -> Self {
+        self.paths = true;
+        self
+    }
+
     pub fn input(mut self, input: impl Into<Vec<u8>>) -> Self {
         self.input = Some(input.into());
         self
@@ -215,6 +227,17 @@ impl Call<'_> {
                 "-c",
                 "core.quotePath=false",
             ])
+            // Settings that would change what is read here, or write while reading.
+            .args(if self.locks {
+                &[][..]
+            } else {
+                &[
+                    "-c",
+                    "diff.autoRefreshIndex=false",
+                    "-c",
+                    "log.showRoot=true",
+                ][..]
+            })
             .args(&self.args)
             .current_dir(&self.git.folder)
             .stdin(if self.input.is_some() {
@@ -229,10 +252,11 @@ impl Call<'_> {
         }
         command
             .env("GIT_TERMINAL_PROMPT", "0")
-            // Paths are paths, never patterns.
-            .env("GIT_LITERAL_PATHSPECS", "1")
             // Git's word for an editor that does nothing.
             .env("GIT_EDITOR", ":");
+        if self.paths {
+            command.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         if !self.locks {
             command.env("GIT_OPTIONAL_LOCKS", "0");
         }
@@ -256,30 +280,22 @@ impl Call<'_> {
         self.cancel.attach(&child);
 
         // All three streams at once, or a full pipe could block both sides.
-        let writer = self
-            .input
-            .zip(child.stdin.take())
-            .map(|(input, mut stdin)| {
-                thread::spawn(move || {
-                    // Fails when Git stops reading early; its exit code tells the story.
-                    let _ = stdin.write_all(&input);
-                })
+        if let Some((input, mut stdin)) = self.input.zip(child.stdin.take()) {
+            thread::spawn(move || {
+                // Fails when Git stops reading early; its exit code tells the story.
+                let _ = stdin.write_all(&input);
             });
-        let mut stderr = child.stderr.take().expect("piped above");
-        let errors = thread::spawn(move || {
-            let mut text = Vec::new();
-            let _ = stderr.read_to_end(&mut text);
-            text
-        });
-        let mut text = Vec::new();
-        let stdout = child.stdout.take().expect("piped above");
-        let read = stdout.take(self.limit as u64 + 1).read_to_end(&mut text);
-        let cut = text.len() > self.limit;
-        if cut {
-            text.truncate(self.limit);
-            let _ = child.kill();
         }
+        let errors = Reader::start(child.stderr.take(), MOST_OUTPUT);
+        let output = Reader::start(child.stdout.take(), self.limit);
         let status = child.wait();
+        // A hook may have started a program that goes on and keeps the streams open. Git
+        // itself is done, so whatever it said arrives at once.
+        let patience = Duration::from_secs(if self.locks { 1 } else { 10 });
+        let (mut text, whole) = output.finish(patience);
+        let (errors, _) = errors.finish(patience);
+        let cut = text.len() > self.limit;
+        text.truncate(self.limit);
         let cancelled = self.cancel.is_cancelled();
         self.cancel.detach();
         if cancelled {
@@ -288,12 +304,10 @@ impl Call<'_> {
                 message: "Cancelled".into(),
             });
         }
-        if let Some(writer) = writer {
-            let _ = writer.join();
-        }
-        let errors = errors.join().unwrap_or_default();
-        let code = match (read, status) {
-            (Ok(_), Ok(status)) => status.code().unwrap_or(-1),
+        // Reading must never go on with a part of the answer. Only commands that change
+        // something run hooks, and nothing depends on their output.
+        let code = match status {
+            Ok(status) if whole || self.locks => status.code().unwrap_or(-1),
             _ => -1,
         };
         if !cut && !(0..=self.accept).contains(&code) {
@@ -310,7 +324,48 @@ impl Call<'_> {
                 message,
             });
         }
-        Ok(Output { text, code, cut })
+        Ok(Output {
+            text,
+            code,
+            cut,
+            notes: errors,
+        })
+    }
+}
+
+/// Reads one of Git's streams on its own thread.
+struct Reader {
+    text: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+impl Reader {
+    /// Stops soon after `limit`. Git then can't write any more and ends, too.
+    fn start(stream: Option<impl Read + Send + 'static>, limit: usize) -> Self {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let (tell, done) = mpsc::channel();
+        if let Some(mut stream) = stream {
+            let text = text.clone();
+            thread::spawn(move || {
+                let mut part = vec![0; 64 * 1024];
+                while let Ok(length @ 1..) = stream.read(&mut part) {
+                    let mut text = text.lock().unwrap();
+                    text.extend_from_slice(&part[..length]);
+                    if text.len() > limit {
+                        break;
+                    }
+                }
+                drop(stream);
+                let _ = tell.send(());
+            });
+        }
+        Self { text, done }
+    }
+
+    /// What arrived, and whether that is everything. Call it when the program has ended.
+    fn finish(self, patience: Duration) -> (Vec<u8>, bool) {
+        let whole = self.done.recv_timeout(patience).is_ok();
+        (std::mem::take(&mut *self.text.lock().unwrap()), whole)
     }
 }
 

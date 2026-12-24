@@ -4,13 +4,15 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    slice,
     sync::atomic::{AtomicU32, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 use gitnewton_core::{
-    git::{Cancel, Git, Problem},
+    act::{Step, Where, lost_lines},
+    git::{Cancel, Git, Problem, Result},
     layout::layout,
     read::{Change, Kind, Local, Repo},
     recent,
@@ -67,8 +69,7 @@ impl Temp {
             .write(["remote", "add", "origin", &url])
             .run()
             .unwrap();
-        ours.push(&local(&ours, "main"), &Cancel::default())
-            .unwrap();
+        push(&ours, "main").unwrap();
         let theirs = self.git("theirs");
         theirs.write(["clone", "--quiet", &url, "."]).run().unwrap();
         (ours, Repo::open_with(theirs).unwrap())
@@ -94,7 +95,19 @@ fn text(repo: &Repo, file: &str) -> String {
 fn commit(repo: &Repo, file: &str, content: &str, message: &str) {
     write(repo, file, content);
     repo.stage(&changes(repo)).unwrap();
-    repo.commit(message).unwrap();
+    repo.commit(message, &Cancel::default()).unwrap();
+}
+
+fn push(repo: &Repo, name: &str) -> Result<()> {
+    let branch = local(repo, name);
+    match repo.destination(&branch)? {
+        Where::Clear(to) => repo.push(&branch, &to, &Cancel::default()),
+        asks => panic!("not clear: {asks:?}"),
+    }
+}
+
+fn config(repo: &Repo, name: &str, value: &str) {
+    repo.git.write(["config", name, value]).run().unwrap();
 }
 
 fn changes(repo: &Repo) -> Vec<Change> {
@@ -184,7 +197,8 @@ fn the_first_commit_of_a_new_repo() {
     repo.unstage(&changes(&repo)).unwrap();
     assert_eq!(change(&repo, "x").unstaged, Some(Kind::Untracked));
     repo.stage(&changes(&repo)).unwrap();
-    repo.commit("# Not a comment\n\nMore about it").unwrap();
+    repo.commit("# Not a comment\n\nMore about it", &Cancel::default())
+        .unwrap();
     let message = repo
         .commit_message(&head(&repo), &Cancel::default())
         .unwrap();
@@ -196,8 +210,10 @@ fn the_first_commit_of_a_new_repo() {
 fn a_commit_needs_a_message_and_something_staged() {
     let temp = Temp::new();
     let repo = temp.repo("r");
-    assert_eq!(repo.commit("  \n").unwrap_err().problem, Problem::Refused);
-    let error = repo.commit("Nothing").unwrap_err();
+    let cancel = Cancel::default();
+    let error = repo.commit("  \n", &cancel).unwrap_err();
+    assert_eq!(error.problem, Problem::Refused);
+    let error = repo.commit("Nothing", &cancel).unwrap_err();
     assert_eq!(error.problem, Problem::Failed);
     assert!(error.message.contains("nothing to commit"), "{error}");
 }
@@ -224,7 +240,7 @@ fn diffs_of_changes_and_commits() {
     );
     repo.stage(&changes(&repo)).unwrap();
     assert_eq!(show(&change(&repo, "a.txt"), true).len(), 4);
-    repo.commit("Second").unwrap();
+    repo.commit("Second", &cancel).unwrap();
 
     let files = repo.commit_files(&head(&repo), &cancel).unwrap();
     assert_eq!(files.len(), 2);
@@ -295,7 +311,7 @@ fn fetch_pull_and_push() {
     );
 
     commit(&theirs, "b.txt", "b\n", "Theirs");
-    theirs.push(&local(&theirs, "main"), &cancel).unwrap();
+    push(&theirs, "main").unwrap();
     ours.fetch(&cancel).unwrap();
     assert_eq!(local(&ours, "main").upstream.unwrap().behind, 1);
     ours.pull(&cancel).unwrap();
@@ -303,18 +319,18 @@ fn fetch_pull_and_push() {
 
     // Both sides have work: pulling merges.
     commit(&theirs, "c.txt", "c\n", "Theirs again");
-    theirs.push(&local(&theirs, "main"), &cancel).unwrap();
+    push(&theirs, "main").unwrap();
     commit(&ours, "d.txt", "d\n", "Ours");
-    let refused = ours.push(&local(&ours, "main"), &cancel).unwrap_err();
+    let refused = push(&ours, "main").unwrap_err();
     assert_eq!(refused.problem, Problem::Failed);
     ours.pull(&cancel).unwrap();
-    ours.push(&local(&ours, "main"), &cancel).unwrap();
+    push(&ours, "main").unwrap();
     assert_eq!(on_remote(&temp, "main"), head(&ours));
 
     // A branch that only the remote has.
     theirs.create_branch("topic", None).unwrap();
     commit(&theirs, "t.txt", "t\n", "Topic");
-    theirs.push(&local(&theirs, "topic"), &cancel).unwrap();
+    push(&theirs, "topic").unwrap();
     ours.fetch(&cancel).unwrap();
     ours.switch_to_remote("origin/topic").unwrap();
     assert_eq!(head(&ours), head(&theirs));
@@ -327,7 +343,7 @@ fn a_conflict_is_shown_and_can_be_committed_once_solved() {
     let (ours, theirs) = temp.team();
     let cancel = Cancel::default();
     commit(&theirs, "a.txt", "theirs\n", "Theirs");
-    theirs.push(&local(&theirs, "main"), &cancel).unwrap();
+    push(&theirs, "main").unwrap();
     commit(&ours, "a.txt", "ours\n", "Ours");
     assert!(ours.pull(&cancel).is_err());
     let status = ours.status(&cancel).unwrap();
@@ -340,7 +356,7 @@ fn a_conflict_is_shown_and_can_be_committed_once_solved() {
 
     write(&ours, "a.txt", "both\n");
     ours.stage(&changes(&ours)).unwrap();
-    ours.commit("Merge both").unwrap();
+    ours.commit("Merge both", &cancel).unwrap();
     assert!(!ours.status(&cancel).unwrap().merging);
     let log = ours.snapshot(10, &cancel).unwrap().log;
     assert_eq!(log[0].parents.len(), 2);
@@ -350,9 +366,7 @@ fn a_conflict_is_shown_and_can_be_committed_once_solved() {
 fn pushing_without_a_remote_says_so() {
     let temp = Temp::new();
     let repo = temp.repo("r");
-    let error = repo
-        .push(&local(&repo, "main"), &Cancel::default())
-        .unwrap_err();
+    let error = push(&repo, "main").unwrap_err();
     assert_eq!(error.problem, Problem::Refused);
 }
 
@@ -362,7 +376,7 @@ fn force_push_shows_what_it_replaces_and_does_it() {
     let (ours, _) = temp.team();
     let cancel = Cancel::default();
     commit(&ours, "b.txt", "b\n", "Will be replaced");
-    ours.push(&local(&ours, "main"), &cancel).unwrap();
+    push(&ours, "main").unwrap();
     let old = head(&ours);
     let args = ["commit", "--quiet", "--amend", "--message=Better"];
     ours.git.write(args).run().unwrap();
@@ -386,7 +400,7 @@ fn force_push_refuses_when_someone_else_has_pushed() {
     let plan = ours.plan_force_push(&local(&ours, "main")).unwrap();
 
     commit(&theirs, "b.txt", "b\n", "Theirs");
-    theirs.push(&local(&theirs, "main"), &cancel).unwrap();
+    push(&theirs, "main").unwrap();
     // Even a fetch in between must not make it go through.
     ours.fetch(&cancel).unwrap();
     assert!(ours.force_push(&plan, &cancel).is_err());
@@ -619,6 +633,285 @@ fn reading_takes_no_locks_and_changes_nothing() {
         repo.stage(&snapshot.status.changes).is_err(),
         "writing has to wait"
     );
+}
+
+// ---- ways to lose work that Git allows without a word
+
+#[test]
+fn a_branch_that_follows_another_one_is_not_pushed_into_it() {
+    let temp = Temp::new();
+    let (ours, _) = temp.team();
+    let args = ["switch", "--quiet", "--create", "topic", "origin/main"];
+    ours.git.write(args).run().unwrap();
+    commit(&ours, "t.txt", "t\n", "Topic");
+    let before = on_remote(&temp, "main");
+    let branch = local(&ours, "topic");
+    let Where::Ask { own_name, followed } = ours.destination(&branch).unwrap() else {
+        panic!("it has to ask");
+    };
+    assert_eq!((&*own_name.branch, &*followed.branch), ("topic", "main"));
+    let error = ours.plan_force_push(&branch).unwrap_err();
+    assert_eq!(error.problem, Problem::Refused);
+
+    ours.push(&branch, &own_name, &Cancel::default()).unwrap();
+    assert_eq!(on_remote(&temp, "main"), before);
+    assert_eq!(on_remote(&temp, "topic"), head(&ours));
+    // From now on it is clear.
+    commit(&ours, "t.txt", "more\n", "More");
+    push(&ours, "topic").unwrap();
+    assert_eq!(on_remote(&temp, "topic"), head(&ours));
+}
+
+#[test]
+fn pushing_goes_to_the_remote_from_the_settings() {
+    let temp = Temp::new();
+    let (ours, _) = temp.team();
+    let remote_of = |ours: &Repo| match ours.destination(&local(ours, "main")).unwrap() {
+        Where::Clear(to) => to.remote,
+        asks => panic!("{asks:?}"),
+    };
+    assert_eq!(remote_of(&ours), "origin");
+    config(&ours, "remote.pushDefault", "fork");
+    assert_eq!(remote_of(&ours), "fork");
+    config(&ours, "branch.main.pushRemote", "mine");
+    assert_eq!(remote_of(&ours), "mine");
+}
+
+#[test]
+fn discarding_leaves_alone_what_took_the_place_of_a_file() {
+    let temp = Temp::new();
+    let repo = temp.repo("r");
+    commit(&repo, "d/x", "x\n", "A folder");
+    // A folder where a file was.
+    fs::remove_file(repo.folder().join("a.txt")).unwrap();
+    write(&repo, "a.txt/new", "precious\n");
+    let error = repo.plan_discard(&[change(&repo, "a.txt")]).unwrap_err();
+    assert_eq!(error.problem, Problem::Refused);
+    assert_eq!(text(&repo, "a.txt/new"), "precious\n");
+    // A file where a folder was.
+    fs::remove_dir_all(repo.folder().join("d")).unwrap();
+    write(&repo, "d", "precious\n");
+    let error = repo.plan_discard(&[change(&repo, "d/x")]).unwrap_err();
+    assert_eq!(error.problem, Problem::Refused);
+    assert_eq!(text(&repo, "d"), "precious\n");
+}
+
+#[test]
+fn switching_and_pulling_keep_ignored_files() {
+    let temp = Temp::new();
+    let (ours, theirs) = temp.team();
+    let cancel = Cancel::default();
+    // The colleague commits a file that is ignored here.
+    commit(&theirs, ".env", "theirs\n", "Oops");
+    push(&theirs, "main").unwrap();
+    write(&ours, ".git/info/exclude", ".env\n");
+    write(&ours, ".env", "secret\n");
+
+    let error = ours.pull(&cancel).unwrap_err();
+    assert!(error.message.contains(".env"), "{error}");
+    assert_eq!(text(&ours, ".env"), "secret\n");
+    let args = ["branch", "--quiet", "with-env", "origin/main"];
+    ours.git.write(args).run().unwrap();
+    assert!(ours.switch("with-env").is_err());
+    assert_eq!(text(&ours, ".env"), "secret\n");
+    let at = Some("origin/main");
+    assert!(ours.create_branch("other", at).is_err());
+    assert_eq!(text(&ours, ".env"), "secret\n");
+
+    // Out of the way, it works.
+    fs::remove_file(ours.folder().join(".env")).unwrap();
+    ours.pull(&cancel).unwrap();
+    assert_eq!(text(&ours, ".env"), "theirs\n");
+}
+
+#[test]
+fn a_repo_inside_a_repo_is_not_discarded() {
+    let temp = Temp::new();
+    let inner = temp.repo("inner");
+    let repo = temp.repo("r");
+    let url = inner.folder().display().to_string();
+    let args = ["submodule", "--quiet", "add", &url, "sub"];
+    repo.git.write(args).run().unwrap();
+    repo.commit("Add it", &Cancel::default()).unwrap();
+    config(&repo, "submodule.recurse", "true");
+    write(&repo, "sub/a.txt", "precious\n");
+    write(&repo, "a.txt", "changed\n");
+    let sub = change(&repo, "sub");
+    assert!(sub.submodule);
+    let error = repo.plan_discard(&[sub]).unwrap_err();
+    assert_eq!(error.problem, Problem::Refused);
+    let plan = repo.plan_discard(&[change(&repo, "a.txt")]).unwrap();
+    repo.discard(&plan).unwrap();
+    assert_eq!(text(&repo, "a.txt"), "one\ntwo\nthree\n");
+    assert_eq!(text(&repo, "sub/a.txt"), "precious\n");
+}
+
+#[test]
+fn what_would_be_lost_is_shown_whatever_the_settings() {
+    let temp = Temp::new();
+    let repo = temp.repo("r");
+    config(&repo, "color.diff", "always");
+    config(&repo, "color.ui", "always");
+    write(&repo, "a.txt", "one\n2\nthree\n");
+    let plan = repo.plan_discard(&changes(&repo)).unwrap();
+    assert_eq!((plan.files[0].added, plan.files[0].removed), (1, 1));
+    let lines = lost_lines(&plan.files);
+    assert!(lines.iter().any(|line| &*line.text == "2"), "{lines:?}");
+    repo.discard(&plan).unwrap();
+
+    fs::write(repo.folder().join("b"), [0, 1, 2]).unwrap();
+    repo.stage(&changes(&repo)).unwrap();
+    repo.commit("Not text", &Cancel::default()).unwrap();
+    fs::write(repo.folder().join("b"), [0, 1, 3]).unwrap();
+    let plan = repo.plan_discard(&changes(&repo)).unwrap();
+    let lines = lost_lines(&plan.files);
+    assert!(lines.iter().any(|line| line.text.contains("not a text")));
+}
+
+#[test]
+fn a_staged_version_that_exists_nowhere_else_is_asked_about() {
+    let temp = Temp::new();
+    let repo = temp.repo("r");
+    write(&repo, "new.txt", "precious\n");
+    repo.stage(&changes(&repo)).unwrap();
+    fs::remove_file(repo.folder().join("new.txt")).unwrap();
+    let gone = change(&repo, "new.txt");
+    for step in [Step::Stage, Step::Unstage] {
+        assert!(step.loses_staged(&gone));
+        let plan = repo.plan_drop_staged(slice::from_ref(&gone), step).unwrap();
+        let lines = lost_lines(&plan.files);
+        assert!(lines.iter().any(|line| &*line.text == "precious"));
+    }
+    assert!(repo.stage(slice::from_ref(&gone)).is_err());
+    assert!(repo.unstage(slice::from_ref(&gone)).is_err());
+    assert_eq!(change(&repo, "new.txt"), gone, "still there");
+
+    // It changes after the user looked.
+    let plan = repo.plan_drop_staged(&[gone], Step::Unstage).unwrap();
+    write(&repo, "new.txt", "other\n");
+    assert!(repo.drop_staged(&plan).is_err());
+    let both = change(&repo, "new.txt");
+    let plan = repo.plan_drop_staged(&[both], Step::Unstage).unwrap();
+    repo.drop_staged(&plan).unwrap();
+    assert_eq!(change(&repo, "new.txt").unstaged, Some(Kind::Untracked));
+    assert_eq!(text(&repo, "new.txt"), "other\n");
+}
+
+#[test]
+fn staging_more_of_a_renamed_file() {
+    let temp = Temp::new();
+    let repo = temp.repo("r");
+    commit(&repo, "a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "Longer");
+    repo.git.write(["mv", "a.txt", "b.txt"]).run().unwrap();
+    write(&repo, "b.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+    // Something new under the old name is not part of it.
+    write(&repo, "a.txt", "new\n");
+    repo.stage(&[change(&repo, "b.txt")]).unwrap();
+    assert_eq!(change(&repo, "b.txt").unstaged, None);
+    assert_eq!(change(&repo, "a.txt").unstaged, Some(Kind::Untracked));
+}
+
+#[test]
+fn conflicts_from_put_aside_changes_are_not_called_a_success() {
+    let temp = Temp::new();
+    let (ours, theirs) = temp.team();
+    config(&ours, "merge.autoStash", "true");
+    commit(&theirs, "a.txt", "theirs\n", "Theirs");
+    push(&theirs, "main").unwrap();
+    write(&ours, "a.txt", "ours\n");
+    let error = ours.pull(&Cancel::default()).unwrap_err();
+    assert!(error.message.contains("a.txt"), "{error}");
+}
+
+#[test]
+fn pulling_follows_the_settings_of_the_branch() {
+    let temp = Temp::new();
+    let (ours, theirs) = temp.team();
+    let cancel = Cancel::default();
+    config(&ours, "branch.main.rebase", "true");
+    commit(&theirs, "b.txt", "b\n", "Theirs");
+    push(&theirs, "main").unwrap();
+    commit(&ours, "c.txt", "c\n", "Ours");
+    ours.pull(&cancel).unwrap();
+    let log = ours.snapshot(10, &cancel).unwrap().log;
+    assert_eq!((log.len(), log[0].parents.len()), (3, 1), "no merge");
+
+    // A rebase that stops is noticed.
+    commit(&theirs, "c.txt", "theirs\n", "Theirs again");
+    let theirs_now = head(&theirs);
+    let refs = format!("{theirs_now}:refs/heads/other");
+    theirs
+        .git
+        .write(["push", "--quiet", "origin", &refs])
+        .run()
+        .unwrap();
+    config(&ours, "branch.main.merge", "refs/heads/other");
+    let error = ours.pull(&cancel).unwrap_err();
+    assert!(error.message.contains("rebase --continue"), "{error}");
+    let status = ours.status(&cancel).unwrap();
+    assert!(status.rebasing && status.branch.is_none());
+}
+
+#[test]
+fn hooks_work_as_usual_and_cannot_hold_the_app() {
+    let temp = Temp::new();
+    let repo = temp.repo("r");
+    // Fails unless its own pattern finds the staged file.
+    write(
+        &repo,
+        ".git/hooks/pre-commit",
+        "#!/bin/sh\ntest -n \"$(git diff --cached --name-only -- '*.txt')\"\n",
+    );
+    // Leaves a program behind that keeps the output open.
+    write(&repo, ".git/hooks/post-commit", "#!/bin/sh\nsleep 20 &\n");
+    #[cfg(unix)]
+    for hook in ["pre-commit", "post-commit"] {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = repo.folder().join(".git/hooks").join(hook);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let started = Instant::now();
+    commit(&repo, "a.txt", "changed\n", "With hooks");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(repo.snapshot(9, &Cancel::default()).unwrap().log.len(), 2);
+}
+
+#[test]
+fn looking_at_a_diff_does_not_write_the_index() {
+    let temp = Temp::new();
+    let repo = temp.repo("r");
+    write(&repo, "a.txt", "changed\n");
+    let changed = change(&repo, "a.txt");
+    // The same content again, with another time: Git would like to note that down.
+    thread::sleep(Duration::from_millis(1100));
+    write(&repo, "a.txt", "one\ntwo\nthree\n");
+    let before = fs::read(repo.folder().join(".git/index")).unwrap();
+    repo.change_diff(&changed, false, &Cancel::default())
+        .unwrap();
+    assert_eq!(fs::read(repo.folder().join(".git/index")).unwrap(), before);
+}
+
+#[test]
+fn all_lost_commits_are_counted() {
+    let temp = Temp::new();
+    let repo = temp.repo("r");
+    repo.create_branch("long", None).unwrap();
+    let mut input = String::new();
+    for number in 0..250 {
+        let from = if number == 0 {
+            "from refs/heads/long^0\n"
+        } else {
+            ""
+        };
+        input.push_str(&format!(
+            "commit refs/heads/long\ncommitter T <t@example.com> {number} +0000\ndata 1\nx\n{from}"
+        ));
+    }
+    repo.switch("main").unwrap();
+    let import = ["fast-import", "--quiet", "--force"];
+    repo.git.write(import).input(input).run().unwrap();
+    let plan = repo.plan_delete_branch("long", Some("main")).unwrap();
+    assert_eq!((plan.lost.len(), plan.lost_count), (200, 250));
 }
 
 #[test]

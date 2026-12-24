@@ -11,10 +11,10 @@ use std::{
 };
 
 use gitnewton_core::{
-    act::{DeleteBranch, Discard, ForcePush},
+    act::{DeleteBranch, Destination, Discard, DropStaged, ForcePush, Step, Where, lost_lines},
     diff::Line,
     git::{Cancel, Error, Problem, Result},
-    layout::{Layout, Listed, layout},
+    layout::{Listed, layout},
     read::{Change, Kind, Local, Repo, Snapshot},
     recent, sample,
     tree::{FileChange, Tree},
@@ -30,7 +30,7 @@ use crate::{
     field::{Field, FieldEvent},
     motion::{Click, LEFT, Motion, Target},
     parts::DIFF_LINE,
-    tree_view::TreePicture,
+    tree_view::{Names, TreePicture},
 };
 
 /// Commits that are loaded at first, and again each time the view nears the oldest one.
@@ -93,6 +93,13 @@ pub enum Dialog {
     },
     /// With the lines that would be lost.
     Discard(Discard, Arc<Vec<Line>>),
+    DropStaged(DropStaged, Arc<Vec<Line>>),
+    /// The branch follows one with another name. Which one is meant?
+    PushWhere {
+        branch: Local,
+        own_name: Destination,
+        followed: Destination,
+    },
     Delete(DeleteBranch),
     ForcePush(ForcePush),
 }
@@ -128,6 +135,8 @@ impl Latest {
 pub struct Workspace {
     pub motion: Motion,
     pub(crate) picture: Arc<TreePicture>,
+    /// Where the branch names were in the last frame.
+    pub(crate) names: Names,
     pub(crate) text_zoom: f64,
     last_frame: Option<Instant>,
     /// Set while a next frame is on its way.
@@ -143,6 +152,8 @@ pub struct Workspace {
     reading: Latest,
     /// Older commits are on their way.
     loading_older: bool,
+    /// The last read failed, so older commits have to wait for one that works.
+    read_failed: bool,
 
     /// What the side panel shows. Stays set while it slides out.
     pub panel: Option<Panel>,
@@ -164,6 +175,8 @@ pub struct Workspace {
     diffing: Latest,
 
     pub dialog: Option<Dialog>,
+    /// Counts the questions, so late answers are ignored.
+    asked: u64,
     pub notice: Option<Notice>,
     pub busy: Option<Busy>,
     pub message: Option<Entity<Field>>,
@@ -191,6 +204,7 @@ impl Workspace {
         let mut this = Self {
             motion,
             picture: Arc::new(TreePicture::new(&tree)),
+            names: Names::default(),
             text_zoom: 1.0,
             last_frame: None,
             animating: false,
@@ -201,6 +215,7 @@ impl Workspace {
             recent_file: options.recent_file,
             reading: Latest::default(),
             loading_older: false,
+            read_failed: false,
             panel: None,
             panel_open: false,
             slid: 0.0,
@@ -215,6 +230,7 @@ impl Workspace {
             diff_scroll: UniformListScrollHandle::new(),
             diffing: Latest::default(),
             dialog: None,
+            asked: 0,
             notice: None,
             busy: None,
             message: None,
@@ -244,7 +260,6 @@ impl Workspace {
 
     /// Things that need the window. Runs before the first frame.
     pub(crate) fn set_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.motion.names = self.picture.names(window);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.focus = Some(focus);
@@ -287,7 +302,7 @@ impl Workspace {
             self.say_busy(cx);
             return;
         }
-        self.dialog = None;
+        self.show_dialog(None);
         self.notice = None;
         self.failed = None;
         self.loading = true;
@@ -296,8 +311,8 @@ impl Workspace {
         cx.notify();
         let work = cx.background_executor().spawn(async move {
             let repo = Repo::open(&folder)?;
-            let (snapshot, layout) = read(&repo, PAGE, &cancel)?;
-            Ok((repo, snapshot, layout))
+            let state = read(&repo, PAGE, &cancel)?;
+            Ok((repo, state))
         });
         cx.spawn(async move |this, cx| {
             let answer: Result<_> = work.await;
@@ -308,10 +323,11 @@ impl Workspace {
                 this.loading = false;
                 this.loading_older = false;
                 match answer {
-                    Ok((repo, snapshot, layout)) => {
+                    Ok((repo, state)) => {
                         this.remember(repo.folder());
                         // A question that is still open is about the other repo.
-                        this.dialog = None;
+                        this.show_dialog(None);
+                        this.read_failed = false;
                         this.shown = Shown::Nothing;
                         this.commit = None;
                         this.panel = None;
@@ -319,16 +335,22 @@ impl Workspace {
                         this.files.clear();
                         this.open = Some(Open {
                             repo,
-                            snapshot: Arc::new(snapshot),
-                            branches: Arc::new(layout.branches),
+                            snapshot: state.snapshot,
+                            branches: state.branches,
                             most: PAGE,
                         });
-                        this.set_tree(layout.tree, false);
+                        this.set_tree(state.tree, state.picture, false);
                         if let Some(message) = this.message.clone() {
                             message.update(cx, |field, cx| field.clear(cx));
                         }
                     }
-                    Err(error) => this.failed = Some(error.message),
+                    Err(error) => {
+                        this.failed = Some(error.message.clone());
+                        // The welcome screen shows that. With a repo open there is none.
+                        if this.open.is_some() {
+                            this.show_error(error, cx);
+                        }
+                    }
                 }
                 cx.notify();
             })
@@ -367,11 +389,17 @@ impl Workspace {
 
     /// Reads the repo again and shows what is new.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open {
+            self.read_again(open.most, cx);
+        }
+    }
+
+    fn read_again(&mut self, most: usize, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
         let Some(open) = &self.open else { return };
-        let (repo, most) = (open.repo.clone(), open.most);
+        let repo = open.repo.clone();
         let (number, cancel) = self.reading.next();
         let work = cx
             .background_executor()
@@ -383,8 +411,14 @@ impl Workspace {
                     return;
                 }
                 this.loading_older = false;
+                this.read_failed = answer.is_err();
                 match answer {
-                    Ok((snapshot, layout)) => this.apply(snapshot, layout, cx),
+                    Ok(state) => {
+                        if let Some(open) = &mut this.open {
+                            open.most = most;
+                        }
+                        this.apply(state, cx);
+                    }
                     Err(error) => this.show_error(error, cx),
                 }
             })
@@ -393,25 +427,33 @@ impl Workspace {
         .detach();
     }
 
-    fn apply(&mut self, snapshot: Snapshot, layout: Layout, cx: &mut Context<Self>) {
+    fn apply(&mut self, state: State, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let old = open.snapshot.clone();
-        let same_history = old.log == snapshot.log
-            && *open.branches == layout.branches
-            && old.status.commit == snapshot.status.commit
-            && old.status.branch == snapshot.status.branch
-            && old.refs.tags == snapshot.refs.tags
-            && old.refs.remotes == snapshot.refs.remotes;
-        open.snapshot = Arc::new(snapshot);
-        open.branches = Arc::new(layout.branches);
+        let new = &state.snapshot;
+        let same_history = old.log.len() == new.log.len()
+            && old.log == new.log
+            && open.branches == state.branches
+            && old.status.commit == new.status.commit
+            && old.status.branch == new.status.branch
+            && old.refs.tags == new.refs.tags
+            && old.refs.remotes == new.refs.remotes;
+        open.snapshot = state.snapshot;
+        open.branches = state.branches;
         if !same_history {
-            self.set_tree(layout.tree, true);
+            let old_tree = self.motion.tree.clone();
+            let old_picture = self.picture.clone();
+            self.set_tree(state.tree, state.picture, true);
+            // Freeing many small pieces takes a while, too.
+            cx.background_executor()
+                .spawn(async move { drop((old, old_tree, old_picture)) })
+                .detach();
         }
         self.update_shown_change(cx);
         cx.notify();
     }
 
-    fn set_tree(&mut self, tree: Tree, keep_place: bool) {
+    fn set_tree(&mut self, tree: Arc<Tree>, picture: Arc<TreePicture>, keep_place: bool) {
         let old = self.motion.tree.clone();
         let same = if keep_place {
             self.motion.middle_commit().and_then(|commit| {
@@ -422,23 +464,23 @@ impl Workspace {
         } else {
             None
         };
-        let tree = Arc::new(tree);
-        self.picture = Arc::new(TreePicture::new(&tree));
+        self.picture = picture;
         self.motion.replace_tree(tree, same);
-        // Measured with the next frame.
+        // Known again after the next frame.
+        self.names.borrow_mut().clear();
         self.motion.names.clear();
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.open
+        if let Some(open) = &self.open
             && open.snapshot.more
             && !self.loading_older
             && !self.loading
+            && !self.read_failed
             && self.motion.nears_the_start()
         {
             self.loading_older = true;
-            open.most += PAGE.max(open.most / 2);
-            self.refresh(cx);
+            self.read_again(open.most + PAGE.max(open.most / 2), cx);
         }
     }
 
@@ -482,31 +524,28 @@ impl Workspace {
         .detach();
     }
 
-    /// Looks something up in the background, then opens a dialog about it.
+    /// Looks something up in the background, then goes on with the answer, unless the user
+    /// has moved on: to another question, or to another repo.
     fn look<T: Send + 'static>(
         &mut self,
         work: impl FnOnce(&Repo) -> Result<T> + Send + 'static,
-        then: impl FnOnce(T) -> Dialog + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
         let repo = open.repo.clone();
-        let folder = repo.folder().to_owned();
+        self.asked += 1;
+        let number = self.asked;
         self.notice = None;
         let work = cx.background_executor().spawn(async move { work(&repo) });
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             this.update(cx, |this, cx| {
-                // The answer to a question about one repo must never act on another.
-                if this
-                    .open
-                    .as_ref()
-                    .is_none_or(|open| open.repo.folder() != folder)
-                {
+                if this.asked != number {
                     return;
                 }
                 match answer {
-                    Ok(answer) => this.dialog = Some(then(answer)),
+                    Ok(answer) => then(this, answer, cx),
                     Err(error) => this.show_error(error, cx),
                 }
                 cx.notify();
@@ -576,7 +615,35 @@ impl Workspace {
             .find(|branch| branch.name == *name)
     }
 
+    /// Asks before a staged version goes that exists nowhere else.
+    fn asks_about_staged(
+        &mut self,
+        changes: &[Change],
+        step: Step,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let asks = changes.iter().any(|change| step.loses_staged(change));
+        if asks {
+            let changes = changes.to_vec();
+            self.look(
+                move |repo| {
+                    let plan = repo.plan_drop_staged(&changes, step)?;
+                    let lines = lost_lines(&plan.files);
+                    Ok((plan, lines))
+                },
+                |this, (plan, lines), _| {
+                    this.show_dialog(Some(Dialog::DropStaged(plan, Arc::new(lines))));
+                },
+                cx,
+            );
+        }
+        asks
+    }
+
     pub fn stage(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        if self.asks_about_staged(&changes, Step::Stage, cx) {
+            return;
+        }
         self.act(
             "Staging",
             None,
@@ -587,6 +654,9 @@ impl Workspace {
     }
 
     pub fn unstage(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        if self.asks_about_staged(&changes, Step::Unstage, cx) {
+            return;
+        }
         self.act(
             "Unstaging",
             None,
@@ -623,10 +693,13 @@ impl Workspace {
             return;
         };
         let message = field.read(cx).text().to_owned();
+        // A hook may take long, or never end.
+        let cancel = Cancel::default();
+        let stop = cancel.clone();
         self.act(
             "Committing",
-            None,
-            move |repo| repo.commit(&message),
+            Some(cancel),
+            move |repo| repo.commit(&message, &stop),
             move |this, cx| {
                 field.update(cx, |field, cx| field.clear(cx));
                 this.show_done("Committed", cx);
@@ -660,21 +733,49 @@ impl Workspace {
     }
 
     pub fn push(&mut self, branch: Local, cx: &mut Context<Self>) {
-        self.dialog = None;
+        if self.busy.is_some() {
+            self.say_busy(cx);
+            return;
+        }
+        self.show_dialog(None);
+        let wanted = branch.clone();
+        self.look(
+            move |repo| repo.destination(&wanted),
+            |this, to, cx| match to {
+                Where::Clear(to) => this.push_to(branch, to, cx),
+                Where::Ask { own_name, followed } => {
+                    this.show_dialog(Some(Dialog::PushWhere {
+                        branch,
+                        own_name,
+                        followed,
+                    }));
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn push_to(&mut self, branch: Local, to: Destination, cx: &mut Context<Self>) {
+        self.show_dialog(None);
         let cancel = Cancel::default();
         let stop = cancel.clone();
-        let done = format!("Pushed {}", branch.name);
+        let what = if to.branch == branch.name {
+            format!("{} to {}", branch.name, to.remote)
+        } else {
+            format!("{} to {} on {}", branch.name, to.branch, to.remote)
+        };
+        let done = format!("Pushed {what}");
         self.act(
-            format!("Pushing {}", branch.name),
+            format!("Pushing {what}"),
             Some(cancel),
-            move |repo| repo.push(&branch, &stop),
+            move |repo| repo.push(&branch, &to, &stop),
             |this, cx| this.show_done(done, cx),
             cx,
         );
     }
 
     pub fn switch(&mut self, branch: &Listed, cx: &mut Context<Self>) {
-        self.dialog = None;
+        self.show_dialog(None);
         let (name, remote) = (branch.name.clone(), branch.remote);
         self.act(
             format!("Switching to {name}"),
@@ -698,7 +799,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dialog = Some(Dialog::NewBranch { at });
+        self.show_dialog(Some(Dialog::NewBranch { at }));
         if let Some(field) = self.name.clone() {
             field.update(cx, |field, cx| field.clear(cx));
             field.focus_handle(cx).focus(window, cx);
@@ -722,7 +823,9 @@ impl Workspace {
             None,
             move |repo| repo.create_branch(&name, at.as_deref()),
             |this, cx| {
-                this.dialog = None;
+                if matches!(this.dialog, Some(Dialog::NewBranch { .. })) {
+                    this.show_dialog(None);
+                }
                 this.show_done(done, cx);
             },
             cx,
@@ -735,10 +838,12 @@ impl Workspace {
         self.look(
             move |repo| {
                 let plan = repo.plan_discard(&changes)?;
-                let lines = plan.lines();
+                let lines = lost_lines(&plan.files);
                 Ok((plan, lines))
             },
-            |(plan, lines)| Dialog::Discard(plan, Arc::new(lines)),
+            |this, (plan, lines), _| {
+                this.show_dialog(Some(Dialog::Discard(plan, Arc::new(lines))));
+            },
             cx,
         );
     }
@@ -747,7 +852,7 @@ impl Workspace {
         let main = self.open.as_ref().and_then(|o| o.snapshot.main.clone());
         self.look(
             move |repo| repo.plan_delete_branch(&name, main.as_deref()),
-            Dialog::Delete,
+            |this, plan, _| this.show_dialog(Some(Dialog::Delete(plan))),
             cx,
         );
     }
@@ -755,7 +860,7 @@ impl Workspace {
     pub fn ask_force_push(&mut self, branch: Local, cx: &mut Context<Self>) {
         self.look(
             move |repo| repo.plan_force_push(&branch),
-            Dialog::ForcePush,
+            |this, plan, _| this.show_dialog(Some(Dialog::ForcePush(plan))),
             cx,
         );
     }
@@ -772,6 +877,13 @@ impl Workspace {
                 None,
                 move |repo| repo.discard(&plan),
                 |this, cx| this.show_done("Discarded", cx),
+                cx,
+            ),
+            Some(Dialog::DropStaged(plan, _)) => self.act(
+                "Changing what is staged",
+                None,
+                move |repo| repo.drop_staged(&plan),
+                |_, _| {},
                 cx,
             ),
             Some(Dialog::Delete(plan)) => {
@@ -1082,9 +1194,7 @@ impl Workspace {
                 cx.quit();
             }
         }
-        if self.motion.names.is_empty() {
-            self.motion.names = self.picture.names(window);
-        }
+        self.motion.names.clone_from(&self.names.borrow());
         busy |= self.tick(dt, size);
         self.load_older(cx);
         self.count_files(cx);
@@ -1180,8 +1290,15 @@ impl Workspace {
         }
     }
 
+    /// Opens or closes a dialog. A question that is still being looked up will not come any
+    /// more, or it could appear right under the mouse in place of this one.
+    pub(crate) fn show_dialog(&mut self, dialog: Option<Dialog>) {
+        self.asked += 1;
+        self.dialog = dialog;
+    }
+
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = None;
+        self.show_dialog(None);
         if let Some(focus) = self.focus.clone() {
             focus.focus(window, cx);
         }
@@ -1208,10 +1325,23 @@ impl Workspace {
     }
 }
 
-fn read(repo: &Repo, most: usize, cancel: &Cancel) -> Result<(Snapshot, Layout)> {
+/// A repo at one moment, ready to show.
+struct State {
+    snapshot: Arc<Snapshot>,
+    branches: Arc<Vec<Listed>>,
+    tree: Arc<Tree>,
+    picture: Arc<TreePicture>,
+}
+
+fn read(repo: &Repo, most: usize, cancel: &Cancel) -> Result<State> {
     let snapshot = repo.snapshot(most, cancel)?;
     let layout = layout(&snapshot);
-    Ok((snapshot, layout))
+    Ok(State {
+        picture: Arc::new(TreePicture::new(&layout.tree)),
+        snapshot: Arc::new(snapshot),
+        branches: Arc::new(layout.branches),
+        tree: Arc::new(layout.tree),
+    })
 }
 
 fn window_point(at: gpui::Point<gpui::Pixels>) -> [f64; 2] {

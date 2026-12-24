@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use gitnewton_core::{
-    act::{DeleteBranch, Discard, ForcePush},
+    act::{DeleteBranch, Destination, Discard, DropStaged, ForcePush, LostFile, Step},
     diff::Line,
     layout::{Listed, track},
-    read::LogEntry,
+    read::{Local, LogEntry},
 };
 use gitnewton_glass::PanelStyle;
 use gpui::{
@@ -35,6 +35,12 @@ impl Workspace {
             Dialog::Branch(branch) => self.branch_menu(branch, cx),
             Dialog::NewBranch { at } => self.new_branch(at.as_ref(), cx),
             Dialog::Discard(plan, lines) => self.discard(plan, lines, cx),
+            Dialog::DropStaged(plan, lines) => self.drop_staged(plan, lines, cx),
+            Dialog::PushWhere {
+                branch,
+                own_name,
+                followed,
+            } => self.push_where(branch, own_name, followed, cx),
             Dialog::Delete(plan) => self.delete(plan, cx),
             Dialog::ForcePush(plan) => self.force(plan, cx),
         };
@@ -218,49 +224,84 @@ impl Workspace {
             [file] => format!("Discard the changes in {}?", name_of(&file.change.path)),
             files => format!("Discard the changes in {}?", some(files.len(), "file")),
         };
-        let shown = lines.clone();
         plate(680.0)
             .child(title(heading))
             .child(div().mt(px(6.0)).child(about))
+            .children(lost_files(&plan.files, lines))
+            .child(self.answers("Discard", Tone::Danger, cx))
+    }
+
+    fn drop_staged(
+        &self,
+        plan: &DropStaged,
+        lines: &Arc<Vec<Line>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let files = match &plan.files[..] {
+            [file] => name_of(&file.change.path).to_owned(),
+            files => some(files.len(), "file"),
+        };
+        let (heading, yes) = match plan.step {
+            Step::Stage => (format!("Stage that {files} is gone?"), "Stage"),
+            Step::Unstage => (format!("Unstage {files}?"), "Unstage"),
+        };
+        plate(680.0)
+            .child(title(heading))
+            .child(div().mt(px(6.0)).child(
+                "The staged version differs from the one in the folder, and exists nowhere else. It can't be brought back. This is what was staged:",
+            ))
+            .children(lost_files(&plan.files, lines))
+            .child(self.answers(yes, Tone::Danger, cx))
+    }
+
+    fn push_where(
+        &self,
+        branch: &Local,
+        own_name: &Destination,
+        followed: &Destination,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let push = |id, text: String, tone, to: &Destination, cx: &mut Context<Self>| {
+            let (branch, to) = (branch.clone(), to.clone());
+            button(
+                id,
+                text,
+                tone,
+                Some(Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.push_to(branch.clone(), to.clone(), cx);
+                }))),
+            )
+        };
+        let there = &followed.branch;
+        plate(560.0)
+            .child(title(format!("Push {} where?", branch.name)))
+            .child(div().mt(px(6.0)).child(format!(
+                "It follows {there} on {}. Pushing it there changes {there} for everybody. Pushing it under its own name leaves {there} alone.",
+                followed.remote
+            )))
             .child(
                 div()
-                    .id("lost files")
-                    .mt(px(12.0))
-                    .max_h(px(120.0))
-                    .overflow_y_scroll()
-                    .children(plan.files.iter().map(|file| {
-                        div()
-                            .py(px(3.0))
-                            .flex()
-                            .gap(px(10.0))
-                            .text_size(px(15.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(SharedString::from(file.change.path.clone())),
-                            )
-                            .when(file.deletes, |row| {
-                                row.child(div().text_color(rgb(0xff8b7d)).child("deletes the file"))
-                            })
-                            .child(counts(file.added, file.removed))
-                    })),
+                    .mt(px(18.0))
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(10.0))
+                    .child(self.cancel_button(cx))
+                    .child(push(
+                        "followed",
+                        format!("Push to {there}"),
+                        Tone::Danger,
+                        followed,
+                        cx,
+                    ))
+                    .child(push(
+                        "own name",
+                        "Push under its own name".into(),
+                        Tone::Main,
+                        own_name,
+                        cx,
+                    )),
             )
-            .child(
-                uniform_list("lost lines", shown.len(), move |range, _, _| {
-                    range.map(|index| diff_line(&shown[index])).collect()
-                })
-                .mt(px(10.0))
-                .h(px((lines.len() as f32 * DIFF_LINE + 16.0).min(260.0)))
-                .py(px(8.0))
-                .rounded(px(12.0))
-                .bg(rgb(0x15171a))
-                .font_family(MONO)
-                .text_size(px(14.0))
-                .line_height(px(DIFF_LINE)),
-            )
-            .child(self.answers("Discard", Tone::Danger, cx))
     }
 
     fn delete(&self, plan: &DeleteBranch, cx: &mut Context<Self>) -> Div {
@@ -268,8 +309,8 @@ impl Workspace {
         let about = if !plan.lost.is_empty() {
             format!(
                 "It is not merged into {main}. {} would be lost, because no other branch has {}:",
-                some(plan.lost.len(), "commit"),
-                if plan.lost.len() == 1 { "it" } else { "them" }
+                some(plan.lost_count, "commit"),
+                if plan.lost_count == 1 { "it" } else { "them" }
             )
         } else if plan.merged {
             format!("All its commits are in {main}, so nothing is lost.")
@@ -281,7 +322,7 @@ impl Workspace {
         plate(560.0)
             .child(title(format!("Delete {}?", plan.name)))
             .child(div().mt(px(6.0)).child(about))
-            .children(commit_list(&plan.lost))
+            .children(commit_list(&plan.lost, plan.lost_count))
             .child(
                 div()
                     .mt(px(10.0))
@@ -299,13 +340,13 @@ impl Workspace {
         } else {
             format!(
                 "{} on {place} would be replaced by your version:",
-                some(plan.lost.len(), "commit")
+                some(plan.lost_count, "commit")
             )
         };
         plate(560.0)
             .child(title(format!("Force push {}?", plan.branch)))
             .child(div().mt(px(6.0)).child(about))
-            .children(commit_list(&plan.lost))
+            .children(commit_list(&plan.lost, plan.lost_count))
             .child(
                 div()
                     .mt(px(10.0))
@@ -317,8 +358,51 @@ impl Workspace {
     }
 }
 
-/// Commits that would be lost.
-fn commit_list(commits: &[LogEntry]) -> Option<AnyElement> {
+/// The files that would lose something, and the lines that would go.
+fn lost_files(files: &[LostFile], lines: &Arc<Vec<Line>>) -> [AnyElement; 2] {
+    let shown = lines.clone();
+    [
+        div()
+            .id("lost files")
+            .mt(px(12.0))
+            .max_h(px(120.0))
+            .overflow_y_scroll()
+            .children(files.iter().map(|file| {
+                div()
+                    .py(px(3.0))
+                    .flex()
+                    .gap(px(10.0))
+                    .text_size(px(15.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(file.change.path.clone())),
+                    )
+                    .when(file.deletes, |row| {
+                        row.child(div().text_color(rgb(0xff8b7d)).child("deletes the file"))
+                    })
+                    .child(counts(file.added, file.removed))
+            }))
+            .into_any_element(),
+        uniform_list("lost lines", shown.len(), move |range, _, _| {
+            range.map(|index| diff_line(&shown[index])).collect()
+        })
+        .mt(px(10.0))
+        .h(px((lines.len() as f32 * DIFF_LINE + 16.0).min(260.0)))
+        .py(px(8.0))
+        .rounded(px(12.0))
+        .bg(rgb(0x15171a))
+        .font_family(MONO)
+        .text_size(px(14.0))
+        .line_height(px(DIFF_LINE))
+        .into_any_element(),
+    ]
+}
+
+/// Commits that would be lost: the newest ones, and how many there are in all.
+fn commit_list(commits: &[LogEntry], count: usize) -> Option<AnyElement> {
     if commits.is_empty() {
         return None;
     }
@@ -350,6 +434,10 @@ fn commit_list(commits: &[LogEntry]) -> Option<AnyElement> {
             .rounded(px(12.0))
             .bg(rgb(0x15171a))
             .children(rows)
+            .children((count > commits.len()).then(|| {
+                let more = some(count - commits.len(), "older commit");
+                div().py(px(4.0)).child(format!("And {more}"))
+            }))
             .into_any_element(),
     )
 }

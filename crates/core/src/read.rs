@@ -81,6 +81,8 @@ pub struct Change {
     pub staged: Option<Kind>,
     /// The part that is not.
     pub unstaged: Option<Kind>,
+    /// It is not a file but a repo inside this one.
+    pub submodule: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,6 +94,8 @@ pub struct Status {
     pub changes: Vec<Change>,
     /// A merge has started and is not committed yet.
     pub merging: bool,
+    /// A rebase has stopped and waits for the user.
+    pub rebasing: bool,
 }
 
 /// Everything the window shows about a repo at one moment.
@@ -180,6 +184,19 @@ impl Repo {
             .run()?
             .code
             == 0;
+        let places = self
+            .git
+            .read([
+                "rev-parse",
+                "--git-path",
+                "rebase-merge",
+                "--git-path",
+                "rebase-apply",
+            ])
+            .cancel(cancel)
+            .text()?;
+        let mut places = places.lines().map(|place| self.folder().join(place));
+        status.rebasing = places.any(|place| place.exists());
         Ok(status)
     }
 
@@ -297,6 +314,7 @@ impl Repo {
         let output = self
             .git
             .read(show_args(id, &["--patch"], &paths))
+            .paths()
             .cancel(cancel)
             .limit(MOST_DIFF)
             .run()?;
@@ -314,7 +332,13 @@ impl Repo {
         staged: bool,
         cancel: &Cancel,
     ) -> Result<Output> {
-        let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--find-renames"];
+        let mut args = vec![
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--find-renames",
+        ];
         if !staged && change.unstaged == Some(Kind::Untracked) {
             // Compared with nothing. Git answers 1 because the two differ.
             args.extend(["--no-index", "--", "/dev/null", &change.path]);
@@ -333,7 +357,17 @@ impl Repo {
         if staged {
             args.extend(change.old_path.as_deref());
         }
-        self.git.read(args).cancel(cancel).limit(MOST_DIFF).run()
+        let call = self.git.read(args).paths().cancel(cancel);
+        call.limit(MOST_DIFF).run()
+    }
+
+    /// How many commits `from` has that none of `without` have.
+    pub fn count_only_in(&self, from: &str, without: &[&str]) -> Result<usize> {
+        let mut args = vec!["rev-list", "--count", from, "--not"];
+        args.extend(without);
+        args.push("--");
+        let count = self.git.read(args).text()?;
+        Ok(count.trim().parse().unwrap_or(0))
     }
 
     /// The commits that `from` has and none of `without` have, newest first.
@@ -383,6 +417,7 @@ fn show_args<'a>(id: &'a str, what: &[&'a str], paths: &[&'a str]) -> Vec<&'a st
         "-m",
         "--format=",
         "--no-show-signature",
+        "--no-color",
         "--no-ext-diff",
         "--no-textconv",
         "--find-renames",
@@ -512,34 +547,30 @@ fn parse_status(text: &[u8]) -> Status {
             // XY sub mH mI mW hH hI path
             "1" => {
                 let fields: Vec<&str> = rest.splitn(8, ' ').collect();
-                if let [xy, .., path] = fields[..] {
-                    status.changes.push(change(xy, path, None));
+                if let [xy, sub, .., path] = fields[..] {
+                    status.changes.push(change(xy, sub, path, None));
                 }
             }
             // XY sub mH mI mW hH hI score path, then the old path
             "2" => {
                 let fields: Vec<&str> = rest.splitn(9, ' ').collect();
                 let old_path = entries.next();
-                if let [xy, .., path] = fields[..] {
-                    status.changes.push(change(xy, path, old_path));
+                if let [xy, sub, .., path] = fields[..] {
+                    status.changes.push(change(xy, sub, path, old_path));
                 }
             }
             // XY sub m1 m2 m3 mW h1 h2 h3 path
             "u" => {
                 if let Some(path) = rest.splitn(10, ' ').nth(9) {
                     status.changes.push(Change {
-                        path: path.into(),
-                        old_path: None,
-                        staged: None,
                         unstaged: Some(Kind::Conflict),
+                        ..change("..", "N...", path, None)
                     });
                 }
             }
             "?" => status.changes.push(Change {
-                path: rest.into(),
-                old_path: None,
-                staged: None,
                 unstaged: Some(Kind::Untracked),
+                ..change("..", "N...", rest, None)
             }),
             _ => {}
         }
@@ -548,7 +579,7 @@ fn parse_status(text: &[u8]) -> Status {
     status
 }
 
-fn change(xy: &str, path: &str, old_path: Option<String>) -> Change {
+fn change(xy: &str, sub: &str, path: &str, old_path: Option<String>) -> Change {
     let kind = |letter: Option<char>| match letter {
         Some('.') | None => None,
         Some('A') => Some(Kind::Added),
@@ -562,6 +593,7 @@ fn change(xy: &str, path: &str, old_path: Option<String>) -> Change {
         old_path,
         staged: kind(letters.next()),
         unstaged: kind(letters.next()),
+        submodule: sub.starts_with('S'),
     }
 }
 
