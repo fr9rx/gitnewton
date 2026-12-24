@@ -22,6 +22,7 @@ use gitnewton_core::{
         Choices, Comment, Draft, Event, File, Filter, Home, Merging, New, Page, Pull, Side, Spot,
         State, Summary, Thread, Verdict, Way,
     },
+    read::Local,
 };
 use gpui::{
     AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
@@ -164,6 +165,32 @@ pub enum PullsEvent {
     BranchDeleted,
     /// A new pull request usually starts with the current branch, which the workspace knows.
     WantsNew,
+    /// A branch has to be on GitHub before a pull request can be made from it.
+    WantsPush(String),
+}
+
+/// A branch on this PC with something that GitHub doesn't have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unpushed {
+    pub branch: String,
+    /// How many commits. None when the branch itself is not there yet.
+    pub commits: Option<u32>,
+}
+
+impl Unpushed {
+    pub fn of(branch: &Local) -> Option<Self> {
+        // It may follow a branch with another name, such as the one it started from.
+        let own = branch.upstream.as_ref().filter(|up| {
+            let there = up.full.strip_prefix("refs/remotes/");
+            let there = there.and_then(|name| name.split_once('/'));
+            !up.gone && there.is_some_and(|(_, name)| name == branch.name)
+        });
+        let commits = own.map(|up| up.ahead);
+        (commits != Some(0)).then(|| Self {
+            branch: branch.name.clone(),
+            commits,
+        })
+    }
 }
 
 pub struct Pulls {
@@ -172,6 +199,8 @@ pub struct Pulls {
     /// Why there is no list.
     pub failed: Option<String>,
     pub filter: Filter,
+    /// The user picked the filter, so it stays even when it finds nothing.
+    picked_filter: bool,
     pub page: Page,
     /// How many are open, also while another list is shown.
     pub open_count: Option<u32>,
@@ -212,6 +241,8 @@ pub struct Pulls {
     pub ask: Option<Ask>,
     pub choices: Option<Arc<Choices>>,
     pub branches: Option<Arc<Vec<String>>>,
+    /// The current branch, when a new pull request would miss something of it.
+    pub unpushed: Option<Unpushed>,
     pub busy: Option<String>,
     pub notice: Option<Notice>,
     /// Comments that were being written when another pull request was opened.
@@ -268,6 +299,7 @@ impl Pulls {
             home: None,
             failed: None,
             filter: Filter::Open,
+            picked_filter: false,
             page: Page::default(),
             open_count: None,
             by_branch: HashMap::new(),
@@ -298,6 +330,7 @@ impl Pulls {
             ask: None,
             choices: None,
             branches: None,
+            unpushed: None,
             busy: None,
             notice: None,
             unsent: HashMap::new(),
@@ -338,6 +371,7 @@ impl Pulls {
     }
 
     pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.picked_filter = true;
         if self.filter != filter {
             self.filter = filter;
             self.search(cx);
@@ -352,7 +386,7 @@ impl Pulls {
         let (gh, home, filter) = (self.gh.clone(), self.home.clone(), self.filter);
         let search = self.searched.clone();
         let more = after.is_some();
-        let plain = search.is_empty() && filter == Filter::Open;
+        let plain = search.is_empty();
         let work = cx.background_executor().spawn(async move {
             let home = match home {
                 Some(home) => home,
@@ -371,12 +405,19 @@ impl Pulls {
                 match answer {
                     Ok((home, page)) => {
                         this.failed = None;
-                        if plain {
-                            this.open_count = Some(page.total);
+                        let open = || page.pulls.iter().filter(|p| p.state == State::Open);
+                        // A short list of all of them tells which ones are open, too.
+                        let is_whole = filter == Filter::All && !more && page.next.is_none();
+                        if plain && (filter == Filter::Open || is_whole) {
+                            this.open_count = Some(if is_whole {
+                                open().count() as u32
+                            } else {
+                                page.total
+                            });
                             if !more {
                                 this.by_branch.clear();
                             }
-                            for pull in &page.pulls {
+                            for pull in open() {
                                 if pull.head != home.default_branch {
                                     let about = (pull.number, pull.title.clone());
                                     this.by_branch.insert(pull.head.clone(), about);
@@ -390,6 +431,15 @@ impl Pulls {
                             this.page.total = page.total;
                         } else {
                             this.page = page;
+                        }
+                        // Nothing is open: the old ones are more use than an empty list.
+                        if plain
+                            && filter == Filter::Open
+                            && this.page.pulls.is_empty()
+                            && !this.picked_filter
+                        {
+                            this.filter = Filter::All;
+                            this.load_list(cx);
                         }
                     }
                     // What is on the screen stays.
@@ -1238,6 +1288,8 @@ impl Pulls {
     /// Asks what a new pull request should say. `head` is the branch that is checked out.
     pub fn ask_new(&mut self, head: Option<String>, cx: &mut Context<Self>) {
         let Some(home) = &self.home else { return };
+        // It was about something else.
+        self.notice = None;
         let base = home.default_branch.clone();
         let head = head.filter(|head| *head != base).unwrap_or_default();
         let new = Ask::New {
@@ -1260,6 +1312,39 @@ impl Pulls {
             },
             cx,
         );
+    }
+
+    /// What the current branch still has to send before a new pull request has all of it.
+    pub fn to_push(&self) -> Option<&Unpushed> {
+        let Some(Ask::New { base, head, .. }) = &self.ask else {
+            return None;
+        };
+        let branches = self.branches.as_ref()?;
+        self.unpushed.as_ref().filter(|unpushed| {
+            let name = &unpushed.branch;
+            let is_there = branches.contains(name);
+            let is_meant = head.is_empty() || head == name;
+            name != base && is_meant && (unpushed.commits.is_some() || !is_there)
+        })
+    }
+
+    /// The branch was pushed, as `there`, so a new pull request can be made from it.
+    pub fn pushed(&mut self, branch: &str, there: String, cx: &mut Context<Self>) {
+        if self.unpushed.as_ref().is_none_or(|u| u.branch != branch) {
+            return;
+        }
+        self.unpushed = None;
+        if let Some(branches) = &mut self.branches
+            && !branches.contains(&there)
+        {
+            Arc::make_mut(branches).push(there.clone());
+        }
+        if let Some(Ask::New { head, .. }) = &mut self.ask
+            && head.is_empty()
+        {
+            *head = there;
+        }
+        cx.notify();
     }
 
     pub fn ask_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {

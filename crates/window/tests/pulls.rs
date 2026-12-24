@@ -23,8 +23,8 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use gitnewton::{
     field::Field,
-    pulls::{Ask, FilesState, Pick, Pulls, Tab, Writing},
-    workspace::{Options, Panel, Source, Workspace},
+    pulls::{Ask, FilesState, Pick, Pulls, PullsEvent, Tab, Writing},
+    workspace::{Options, Source, Workspace},
 };
 use gitnewton_core::{
     diff::{Line, LineKind},
@@ -124,7 +124,7 @@ impl User {
         };
         user.picture("start", cx)?;
         for _ in 0..500 {
-            if cx.update(|cx| user.view.read(cx).pulls.is_some()) {
+            if cx.update(|cx| user.view.read(cx).open.is_some()) {
                 return Ok(user);
             }
             wait(20, cx).await;
@@ -307,11 +307,28 @@ async fn pull_requests(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     fs::write(repo.join("main.rs"), "fn main() {}\n")?;
     git(&repo, &["add", "--all"])?;
     git(&repo, &["commit", "--quiet", "--message", "Start"])?;
-    // Never reached: the only thing that would, the fetch after merging, just fails.
-    let nowhere = place.join("nowhere.git").display().to_string();
-    git(&repo, &["remote", "add", "origin", &nowhere])?;
 
-    let user = User::opens(repo, cx).await?;
+    // Without a remote the tab is there, and says why it is empty.
+    let user = User::opens(repo.clone(), cx).await?;
+    user.clicks(160.0, 52.0, cx)?;
+    let shown = cx.update(|cx| {
+        let view = user.view.read(cx);
+        view.shows_pulls() && view.pulls.is_none()
+    });
+    ensure!(shown, "the tab opens without a remote");
+    user.picture("0_no_remote", cx)?;
+    cx.update(|cx| {
+        user.window
+            .update(cx, |_, window, _| window.remove_window())
+    })?;
+
+    let remote = place.join("remote.git");
+    fs::create_dir_all(&remote)?;
+    git(&remote, &["init", "--quiet", "--bare"])?;
+    let url = remote.display().to_string();
+    git(&repo, &["remote", "add", "origin", &url])?;
+
+    let user = User::opens(repo.clone(), cx).await?;
     user.sees(cx, "the number of open ones", |pulls| {
         pulls.open_count == Some(3)
     })
@@ -325,10 +342,16 @@ async fn pull_requests(place: &Path, cx: &mut AsyncApp) -> Result<()> {
         "the hover box names it: {named:?}"
     );
 
-    // The sidebar opens the list.
-    user.clicks(100.0, 171.0, cx)?;
-    let panel = cx.update(|cx| user.view.read(cx).panel);
-    ensure!(panel == Some(Panel::Pulls), "{panel:?}");
+    // The tab opens the list, and only the other tab leaves it.
+    let shows = |cx: &mut AsyncApp| cx.update(|cx| user.view.read(cx).shows_pulls());
+    ensure!(!shows(cx), "the tree comes first");
+    user.clicks(160.0, 52.0, cx)?;
+    ensure!(shows(cx), "a click on the tab");
+    user.presses("escape", cx)?;
+    ensure!(shows(cx), "escape stays on the tab");
+    user.clicks(50.0, 52.0, cx)?;
+    ensure!(!shows(cx), "a click on the tree's tab");
+    user.clicks(160.0, 52.0, cx)?;
     user.picture("1_list", cx)?;
 
     // Merged, closed and all.
@@ -631,28 +654,70 @@ async fn pull_requests(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     user.picture("12_refused", cx)?;
     user.does(cx, |pulls, _, cx| pulls.show_ask(None, cx))?;
 
-    // A new one.
-    user.does(cx, |pulls, _, cx| pulls.ask_new(None, cx))?;
-    user.sees(cx, "the branches", |pulls| pulls.branches.is_some())
-        .await?;
-    user.does(cx, |pulls, _, cx| {
-        let branches = pulls.branches.clone().expect("read above");
-        if let Some(Ask::New { base, head, .. }) = &mut pulls.ask {
-            let other = branches.iter().find(|name| *name != base);
-            *head = other.expect("more than one branch").clone();
+    // A new one, from a branch that is only on this PC: it is pushed from the question.
+    git(&repo, &["switch", "--quiet", "--create", "sync-notes"])?;
+    git(
+        &repo,
+        &["commit", "--quiet", "--allow-empty", "--message", "Sync"],
+    )?;
+    let is_on_it = |view: &Workspace| {
+        let current = view.current();
+        view.busy.is_none() && current.is_some_and(|branch| branch.name == "sync-notes")
+    };
+    cx.update(|cx| user.view.update(cx, |view, cx| view.refresh(cx)));
+    for _ in 0..500 {
+        if cx.update(|cx| is_on_it(user.view.read(cx))) {
+            break;
         }
-        cx.notify();
+        wait(20, cx).await;
+    }
+    ensure!(cx.update(|cx| is_on_it(user.view.read(cx))), "the branch");
+    user.does(cx, |_, _, cx| cx.emit(PullsEvent::WantsNew))?;
+    user.sees(cx, "the offer to push", |pulls| pulls.to_push().is_some())
+        .await?;
+    ensure!(cx.update(|cx| pulls.read(cx).cannot_confirm(cx).is_some()));
+    user.picture("13_push_first", cx)?;
+    user.does(cx, |_, _, cx| {
+        cx.emit(PullsEvent::WantsPush("sync-notes".into()));
     })?;
-    user.types("Sync notes", |pulls| &pulls.title, cx)?;
+    user.sees(cx, "the pushed branch is picked", |pulls| {
+        matches!(&pulls.ask, Some(Ask::New { head, .. }) if head == "sync-notes")
+            && pulls.to_push().is_none()
+    })
+    .await?;
+    git(&remote, &["rev-parse", "--verify", "sync-notes"])?;
+    fake_gh::add_branch(&github, "sync-notes");
     user.picture("13_new", cx)?;
-    user.does(cx, |pulls, _, cx| pulls.confirm(cx))?;
+    user.does(cx, |pulls, _, cx| {
+        assert_eq!(pulls.cannot_confirm(cx), None);
+        pulls.confirm(cx);
+    })?;
     user.sees(cx, "the new one", |pulls| {
         let pull = pulls.pull.as_ref();
         pull.is_some_and(|pull| pull.summary.title == "Sync notes")
     })
     .await?;
 
-    scrolls_fast(&user, cx)
+    scrolls_fast(&user, cx)?;
+
+    // With nothing open, the old ones show at once. One of them still has its changes.
+    fake_gh::close_all(&github);
+    let user = User::opens(repo, cx).await?;
+    user.sees(cx, "the old ones", |pulls| {
+        pulls.filter == Filter::All && !pulls.listing && pulls.page.pulls.len() == 6
+    })
+    .await?;
+    user.clicks(160.0, 52.0, cx)?;
+    user.picture("15_old_ones", cx)?;
+    user.does(cx, |pulls, _, cx| pulls.open_pull(5, cx))?;
+    user.sees(cx, "the files of a merged one", |pulls| {
+        let pull = pulls.pull.as_ref();
+        pull.is_some_and(|pull| pull.summary.state == State::Merged)
+            && matches!(&pulls.files, FilesState::Ready(files) if !files.is_empty())
+    })
+    .await?;
+    user.does(cx, |pulls, _, cx| pulls.show_tab(Tab::Files, cx))?;
+    user.picture("16_old_files", cx)
 }
 
 /// A diff of 10,000 lines must not take longer to draw than a frame lasts.

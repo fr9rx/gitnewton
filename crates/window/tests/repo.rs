@@ -361,6 +361,11 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     let recent_file = place.join("recent.txt");
     let user = open_window(Source::Folder(None), Some(recent_file.clone()), false, cx).await?;
     user.picture("0_welcome", cx)?;
+    // The tab for pull requests is there without a repo, too.
+    user.clicks(|w, _| (w / 2.0 + 30.0, 40.0), cx)?;
+    user.does(cx, |view, _, _| assert!(view.shows_pulls()))?;
+    user.picture("0_welcome_pulls", cx)?;
+    user.does(cx, |view, _, _| view.show_tree())?;
 
     // A folder without a repo says why.
     let nothing = place.join("nothing");
@@ -522,7 +527,7 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     user.rests(cx).await?;
 
     // The menu of another branch, and deleting it.
-    user.clicks(|_, _| (208.0, 341.0), cx)?;
+    user.clicks(|_, _| (208.0, 345.0), cx)?;
     user.sees(
         cx,
         "the menu",

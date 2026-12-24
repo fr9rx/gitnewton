@@ -114,11 +114,7 @@ impl Pulls {
         };
         div()
             .flex_none()
-            .child(
-                title(format!("{} #{}", summary.title, summary.number))
-                    .mr(px(130.0))
-                    .line_clamp(3),
-            )
+            .child(title(format!("{} #{}", summary.title, summary.number)).line_clamp(3))
             .child(
                 div()
                     .mt(px(8.0))

@@ -71,6 +71,26 @@ pub fn push_to(folder: &Path, number: u64) {
     save(folder, &state);
 }
 
+/// Somebody pushes a new branch.
+#[allow(dead_code, reason = "not every test program needs it")]
+pub fn add_branch(folder: &Path, name: &str) {
+    let mut state = load(folder);
+    state["branches"][name] = json!(sha(9_900));
+    save(folder, &state);
+}
+
+/// Every pull request that is open gets closed.
+#[allow(dead_code, reason = "not every test program needs it")]
+pub fn close_all(folder: &Path) {
+    let mut state = load(folder);
+    for pull in state["pulls"].as_array_mut().expect("pulls") {
+        if pull["state"] == "OPEN" {
+            pull["state"] = json!("CLOSED");
+        }
+    }
+    save(folder, &state);
+}
+
 /// What was asked to change, one line each.
 pub fn calls(folder: &Path) -> Vec<String> {
     let text = fs::read_to_string(folder.join(CALLS)).unwrap_or_default();

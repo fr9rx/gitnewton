@@ -17,7 +17,7 @@ use crate::{
         DIFF_LINE, Tone, button, close_button, counts, diff_line, quiet_button, shadow, some, title,
     },
     removed, soft, solid,
-    workspace::{DiffState, Shown, Workspace},
+    workspace::{Dialog, DiffState, Shown, Workspace},
 };
 
 const ROW: f32 = 34.0;
@@ -30,12 +30,7 @@ enum Row {
 }
 
 impl Workspace {
-    fn panel_frame(&self, width: f64, cx: &mut Context<Self>) -> Div {
-        self.panel_frame_with(width, None, cx)
-    }
-
-    /// `behind` is drawn before the panel's own buttons, so they stay on top.
-    fn panel_frame_with(&self, width: f64, behind: Option<Div>, cx: &mut Context<Self>) -> Div {
+    fn plain_frame(&self, width: f64) -> Div {
         let panel = self.panel_width(width) as f32;
         let hidden = (1.0 - self.slid).powi(3);
         div()
@@ -51,7 +46,11 @@ impl Workspace {
             .bg(solid())
             .shadow(shadow())
             .occlude()
-            .children(behind)
+    }
+
+    /// With the buttons that every panel over the tree has.
+    fn panel_frame(&self, width: f64, cx: &mut Context<Self>) -> Div {
+        self.plain_frame(width)
             .child(
                 quiet_button(
                     "wide",
@@ -78,15 +77,39 @@ impl Workspace {
         if let Some(pulls) = &self.pulls {
             pulls.update(cx, |pulls, _| pulls.room = room);
         }
-        // Behind the panel's own buttons, but in front of nothing else.
-        let content = self.pulls.clone().map(|pulls| {
-            div()
-                .absolute()
-                .inset_0()
-                .p(px(20.0))
-                .child(div().size_full().child(pulls))
-        });
-        self.panel_frame_with(width, content, cx)
+        let content = match self.pulls.clone() {
+            Some(pulls) => div().size_full().child(pulls),
+            None => self.no_pulls(cx),
+        };
+        self.plain_frame(width)
+            .child(div().absolute().inset_0().p(px(20.0)).child(content))
+    }
+
+    /// Why there are no pull requests here, and what to do about it.
+    fn no_pulls(&self, cx: &mut Context<Self>) -> Div {
+        let why = match &self.open {
+            Some(open) => format!(
+                "{} is only on this PC. Pull requests are on GitHub, so they show up here once the repo has a GitHub remote.",
+                open.repo.name()
+            ),
+            None => "Open a repo that is on GitHub to see its pull requests.".to_owned(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(8.0))
+            .child(title("Pull requests"))
+            .child(div().max_w(px(620.0)).text_color(soft()).child(why))
+            .child(div().mt(px(8.0)).child(button(
+                "another repo",
+                "Open another repo…",
+                Tone::Main,
+                Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.show_dialog(Some(Dialog::Repos));
+                    cx.notify();
+                }))),
+            )))
     }
 
     // ---- a commit

@@ -4,8 +4,11 @@ Built on 2026-12-24. The owner asked for it to do the website's job for pull req
 
 ## What it does
 
-- "Pull requests" in the sidebar shows how many are open. It lists open, merged, closed or all
-  of them, 40 at a time, with GitHub's search words such as `author:me` or `label:bug`.
+- "Pull requests" is a tab next to "Tree", at the top of the sidebar. It is always there: without a
+  repo, or with one that has no remote, it says why it is empty. Only the "Tree" tab, a branch or
+  "Changes" leaves it. It shows how many are open.
+- It lists open, merged, closed or all of them, 40 at a time, with GitHub's search words such as
+  `author:me` or `label:bug`. When none is open, it begins with all of them, so the old ones show.
 - One pull request has its conversation, commits, checks and changed files. The changed files are
   one long list with the comments on their lines. A click on a commit shows only its changes.
 - Comments: in the conversation, on a line, and as answers. Own ones can be changed and deleted.
@@ -13,7 +16,9 @@ Built on 2026-12-24. The owner asked for it to do the website's job for pull req
 - Reviews: comment, approve, request changes.
 - Merging: merge commit, squash or rebase, as the repo allows, with the message to change first.
   Also merging once it is ready, updating the branch, and deleting it afterwards.
-- Making a new one, changing its title and text, drafts, closing and opening again, labels,
+- Making a new one, also from a branch that is only on this PC: the question offers to push it, or
+  the commits that GitHub doesn't have yet.
+- Changing its title and text, drafts, closing and opening again, labels,
   assignees and reviewers.
 - The hover box of a branch in the tree names its open pull request.
 
@@ -29,6 +34,7 @@ Built on 2026-12-24. The owner asked for it to do the website's job for pull req
 - Deleting a branch is refused when it has changed since, is the default branch, or another open
   pull request goes into it, because GitHub would close that one.
 - Merging, closing and deleting ask first. The merge question names the repo and the branch.
+- In a low window the questions scroll, and their buttons stay in view.
 - Text that was typed stays when GitHub refuses, when a question is closed, and when another pull
   request or repo is opened. Closing the app asks first when something is not sent.
 - When GitHub leaves out a part of a pull request, a bar says so.

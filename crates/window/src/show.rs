@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gitnewton_core::{git::Cancel, layout::track, read::Kind};
 use gitnewton_glass::PanelStyle;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton,
     PathBuilder, Pixels, Render, SharedString, Window, canvas, div, point, prelude::*, px, rgb,
     rgba, uniform_list,
 };
@@ -35,7 +35,7 @@ impl Render for Workspace {
 
         let has_tree = !self.motion.tree.commits.is_empty();
         let has_repo = self.open.is_some() || self.is_sample();
-        let panel = self.panel.filter(|_| self.slid > 0.0);
+        let panel = self.panel.filter(|_| self.slid > 0.0 && has_repo);
         if panel != Some(Panel::Pulls)
             && let (Some(pulls), Some(focus)) = (&self.pulls, &self.focus)
             && pulls.read(cx).has_keyboard(window, cx)
@@ -197,12 +197,67 @@ impl Workspace {
             .flex_col()
             .occlude()
             .child(glass(PanelStyle::new(26.0, 5.0)))
+            .child(self.tabs(cx).mb(px(10.0)))
             .child(self.sidebar_top(cx))
             .child(if self.open.is_some() {
                 self.branch_list(cx).into_any_element()
             } else {
                 self.sample_list(cx).into_any_element()
             })
+    }
+
+    /// The two halves of the app. They are always there, also without a repo.
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let tab = |id: &'static str, on: bool| {
+            div()
+                .id(id)
+                .h(px(34.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .rounded(px(17.0))
+                .text_size(px(15.0))
+                .whitespace_nowrap()
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .text_color(if on { ink() } else { soft() })
+                .when(on, |tab| tab.bg(rgba(0xffffff30)))
+                .when(!on, |tab| tab.hover(|tab| tab.bg(rgba(0xffffff1c))))
+        };
+        let on_pulls = self.shows_pulls();
+        let pulls = self.pulls.as_ref().map(|pulls| pulls.read(cx));
+        let count = pulls.and_then(|pulls| pulls.open_count);
+        let count = count.filter(|count| *count > 0);
+        div()
+            .w_full()
+            .p(px(3.0))
+            .flex()
+            .flex_none()
+            .rounded(px(20.0))
+            .bg(rgba(0x00000040))
+            .child(
+                tab("tree tab", !on_pulls)
+                    .flex_none()
+                    .w(px(56.0))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.show_tree();
+                        cx.notify();
+                    }))
+                    .child("Tree"),
+            )
+            .child(
+                tab("pull requests tab", on_pulls)
+                    .flex_1()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_pulls(cx)))
+                    .child("Pull requests")
+                    .children(count.map(|count| {
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(soft())
+                            .child(count.to_string())
+                    })),
+            )
     }
 
     fn sidebar_top(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -297,38 +352,6 @@ impl Workspace {
                         div().text_size(px(14.0)).text_color(soft()).child("none")
                     }),
             )
-            .children(self.pulls.as_ref().map(|pulls| {
-                let picked = self.panel_open && self.panel == Some(Panel::Pulls);
-                let count = pulls.read(cx).open_count;
-                div()
-                    .id("pull requests")
-                    .mt(px(2.0))
-                    .h(px(44.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .rounded(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .when(picked, |row| row.bg(rgba(0xffffff21)))
-                    .hover(|row| row.bg(rgba(0xffffff21)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if this.panel_open && this.panel == Some(Panel::Pulls) {
-                            this.close_panel();
-                            cx.notify();
-                        } else {
-                            this.open_pulls(cx);
-                        }
-                    }))
-                    .child("Pull requests")
-                    .children(count.map(|count| {
-                        div()
-                            .text_size(px(14.0))
-                            .text_color(soft())
-                            .child(format!("{count} open"))
-                    }))
-            }))
             .child(
                 div()
                     .mt(px(12.0))
@@ -460,6 +483,7 @@ impl Workspace {
                             .hover(|row| row.bg(rgba(0xffffff21)))
                             .on_click(move |_: &ClickEvent, _, cx| {
                                 view.update(cx, |this, cx| {
+                                    this.show_tree();
                                     this.motion.go_to(index);
                                     cx.notify();
                                 });
@@ -732,7 +756,14 @@ impl Workspace {
             .flex()
             .flex_col()
             .items_center()
-            .justify_center();
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .top(px(20.0))
+                    .w(px(226.0))
+                    .child(self.tabs(cx)),
+            );
         if self.loading {
             let folder = self.recent.first().map(|f| f.display().to_string());
             return center
@@ -751,8 +782,19 @@ impl Workspace {
                         .text_size(px(34.0))
                         .line_height(px(40.0))
                         .font_weight(FontWeight::BOLD)
-                        .child("gitnewton"),
+                        .child(if self.shows_pulls() {
+                            "Pull requests"
+                        } else {
+                            "gitnewton"
+                        }),
                 )
+                .when(self.shows_pulls(), |list| {
+                    list.child(
+                        div()
+                            .text_color(soft())
+                            .child("Open a repo that is on GitHub to see its pull requests."),
+                    )
+                })
                 .children(self.failed.clone().map(|text| {
                     div()
                         .p(px(14.0))

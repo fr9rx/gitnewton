@@ -378,9 +378,10 @@ fn opening(stage: &mut Stage, cx: &mut App) -> Result<()> {
             ensure!(bright < 20, "it starts as a dark sky: {bright}");
         }
         if frame == 100 {
-            let low = height * 0.47 + 40.0;
+            // The logo is smaller in a low window, so these rows are near the points' middles.
+            let low = height * 0.47 + 32.0;
             let row = picture.line([0.0, low], [width, low]);
-            let high = height * 0.47 - 50.0;
+            let high = height * 0.47 - 34.0;
             let top = picture.line([0.0, high], [width, high]);
             ensure!(row.iter().any(is_blue), "the logo's blue point is there");
             ensure!(top.iter().any(is_red), "and its red one");

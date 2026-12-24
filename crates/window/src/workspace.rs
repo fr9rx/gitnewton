@@ -31,7 +31,7 @@ use crate::{
     intro::Intro,
     motion::{Click, LEFT, Motion, Target},
     parts::DIFF_LINE,
-    pulls::{Pulls, PullsEvent},
+    pulls::{Pulls, PullsEvent, Unpushed},
     sound,
     tree_view::{Names, TreePicture},
 };
@@ -349,7 +349,8 @@ impl Workspace {
         self.notice = None;
         self.failed = None;
         self.loading = true;
-        self.panel_open = false;
+        // The other repo opens on the tab the user is on.
+        self.close_panel();
         let (number, cancel) = self.reading.next();
         cx.notify();
         let work = cx.background_executor().spawn(async move {
@@ -373,7 +374,7 @@ impl Workspace {
                         this.read_failed = false;
                         this.shown = Shown::Nothing;
                         this.commit = None;
-                        this.panel = None;
+                        this.panel = this.panel.filter(|_| this.shows_pulls());
                         this.messages.clear();
                         this.files.clear();
                         this.hit = None;
@@ -440,7 +441,18 @@ impl Workspace {
                     PullsEvent::Merged | PullsEvent::BranchDeleted => {}
                     PullsEvent::WantsNew => {
                         let head = this.current().map(|branch| branch.name.clone());
-                        pulls.update(cx, |pulls, cx| pulls.ask_new(head, cx));
+                        let unpushed = this.current().and_then(Unpushed::of);
+                        pulls.update(cx, |pulls, cx| {
+                            pulls.unpushed = unpushed;
+                            pulls.ask_new(head, cx);
+                        });
+                    }
+                    PullsEvent::WantsPush(name) => {
+                        let refs = this.open.as_ref().map(|open| &open.snapshot.refs);
+                        let mut locals = refs.into_iter().flat_map(|refs| &refs.locals);
+                        if let Some(branch) = locals.find(|branch| branch.name == *name).cloned() {
+                            this.push(branch, cx);
+                        }
                     }
                 }
             });
@@ -460,18 +472,26 @@ impl Workspace {
         }
     }
 
+    /// Goes to the tab with the pull requests. It says why when there can't be any.
     pub fn open_pulls(&mut self, cx: &mut Context<Self>) {
         if self.pulls.is_none() {
             self.connect_pulls(cx);
         }
-        if self.pulls.is_none() {
-            self.show_done("This repo has no remote, so it has no pull requests", cx);
-            return;
-        }
         self.panel = Some(Panel::Pulls);
         self.panel_open = true;
-        self.wide = true;
         cx.notify();
+    }
+
+    /// Whether the user is on the tab with the pull requests.
+    pub fn shows_pulls(&self) -> bool {
+        self.panel_open && self.panel == Some(Panel::Pulls)
+    }
+
+    /// Goes to the tab with the tree.
+    pub fn show_tree(&mut self) {
+        if self.shows_pulls() {
+            self.panel_open = false;
+        }
     }
 
     fn remember(&mut self, folder: &Path) {
@@ -927,11 +947,19 @@ impl Workspace {
             format!("{} to {} on {}", branch.name, to.branch, to.remote)
         };
         let done = format!("Pushed {what}");
+        let (from, there) = (branch.name.clone(), to.branch.clone());
+        // Another repo may be open by the time it is done.
+        let pulls = self.pulls.clone();
         self.act(
             format!("Pushing {what}"),
             Some(cancel),
             move |repo| repo.push(&branch, &to, &stop),
-            |this, cx| this.show_done(done, cx),
+            move |this, cx| {
+                if let Some(pulls) = pulls {
+                    pulls.update(cx, |pulls, cx| pulls.pushed(&from, there, cx));
+                }
+                this.show_done(done, cx);
+            },
             cx,
         );
         self.pushing = self.busy.is_some().then_some(pushed);
@@ -1244,8 +1272,11 @@ impl Workspace {
         scroll.set_offset(point(px(0.0), px(-offset)));
     }
 
+    /// Closes the panel over the tree. The pull requests are a tab of their own and stay.
     pub fn close_panel(&mut self) {
-        self.panel_open = false;
+        if !self.shows_pulls() {
+            self.panel_open = false;
+        }
     }
 
     /// The files of a commit, if they are known.
@@ -1301,7 +1332,7 @@ impl Workspace {
 
     pub(crate) fn panel_width(&self, window_width: f64) -> f64 {
         let most = window_width - LEFT - 28.0;
-        if self.wide {
+        if self.wide || self.panel == Some(Panel::Pulls) {
             most
         } else {
             PANEL_WIDTH.min(most.max(400.0)).min(window_width - 28.0)
@@ -1483,9 +1514,7 @@ impl Workspace {
                 if self.dialog.is_some() {
                     self.close_dialog(window, cx);
                 } else if self.notice.take().is_none() {
-                    let pulls = self.pulls.clone();
-                    let pulls =
-                        pulls.filter(|_| self.panel_open && self.panel == Some(Panel::Pulls));
+                    let pulls = self.pulls.clone().filter(|_| self.shows_pulls());
                     let stepped =
                         pulls.is_some_and(|pulls| pulls.update(cx, |p, cx| p.step_back(cx)));
                     if !stepped {
@@ -1540,6 +1569,7 @@ impl Workspace {
             );
             return;
         };
+        self.show_tree();
         let tree = &self.motion.tree;
         let lane = tree.commits[commit].branch;
         if tree.branches[lane].name == branch.name && tree.commits_of(lane).count() < 9 {

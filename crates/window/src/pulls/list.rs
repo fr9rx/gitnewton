@@ -34,7 +34,7 @@ impl Pulls {
             .size_full()
             .flex()
             .flex_col()
-            .child(title("Pull requests").mr(px(130.0)))
+            .child(title("Pull requests"))
             .child(
                 div()
                     .mt(px(2.0))

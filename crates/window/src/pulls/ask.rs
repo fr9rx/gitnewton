@@ -2,15 +2,62 @@
 
 use gitnewton_core::pulls::{Merging, Pull, Verdict, Way};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, IntoElement, MouseButton, SharedString, div, prelude::*,
+    AnyElement, ClickEvent, Context, Div, IntoElement, MouseButton, SharedString, div,
+    prelude::{FluentBuilder, *},
     px, rgb, rgba,
 };
 
-use super::{Ask, Pick, Pulls, list::tab, short_path};
+use super::{Ask, Pick, Pulls, PullsEvent, list::tab, short_path};
 use crate::{
     parts::{Tone, button, shadow, some, title},
     soft, solid,
 };
+
+/// The box of a question. In a low window its content scrolls, and the answers stay in view.
+struct Plate {
+    width: f32,
+    content: Div,
+    foot: Option<Div>,
+}
+
+impl Plate {
+    fn foot(mut self, foot: Div) -> Self {
+        self.foot = Some(foot);
+        self
+    }
+
+    fn draw(self) -> Div {
+        div()
+            .w(px(self.width))
+            .max_h_full()
+            .py(px(24.0))
+            .flex()
+            .flex_col()
+            .rounded(px(24.0))
+            .bg(solid())
+            .shadow(shadow())
+            .child(
+                div()
+                    .id("question")
+                    .min_h_0()
+                    .px(px(24.0))
+                    .overflow_y_scroll()
+                    .child(self.content),
+            )
+            .children(
+                self.foot
+                    .map(|foot| div().flex_none().pt(px(12.0)).px(px(24.0)).child(foot)),
+            )
+    }
+}
+
+impl ParentElement for Plate {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl FluentBuilder for Plate {}
 
 impl Pulls {
     pub(super) fn question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -21,7 +68,7 @@ impl Pulls {
             Ask::Close => self
                 .plate("Close this pull request?")
                 .child(about("It is not merged. You can open it again later."))
-                .child(self.answers("Close pull request", Tone::Main, cx)),
+                .foot(self.answers("Close pull request", Tone::Main, cx)),
             Ask::DeleteComment(comment) => self
                 .plate("Delete this comment?")
                 .child(about(
@@ -35,24 +82,24 @@ impl Pulls {
                         .line_clamp(6)
                         .child(SharedString::from(comment.body.clone())),
                 )
-                .child(self.answers("Delete comment", Tone::Danger, cx)),
+                .foot(self.answers("Delete comment", Tone::Danger, cx)),
             Ask::DeleteDrafts => self
                 .plate("Drop your unsent comments?")
                 .child(about("They are only here, and can't be brought back."))
-                .child(self.answers("Drop them", Tone::Danger, cx)),
+                .foot(self.answers("Drop them", Tone::Danger, cx)),
             Ask::DeleteBranch => {
                 let branch = self.pull.as_ref().map(|pull| pull.summary.head.clone());
                 self.plate(&format!("Delete {}?", branch.unwrap_or_default()))
                     .child(about(
                         "The branch on GitHub is deleted. Its commits are merged, so nothing is lost. A branch on your PC stays.",
                     ))
-                    .child(self.answers("Delete branch", Tone::Danger, cx))
+                    .foot(self.answers("Delete branch", Tone::Danger, cx))
             }
             Ask::Edit { .. } => self
                 .plate("Edit title and text")
                 .child(self.title.clone())
                 .child(self.body.clone())
-                .child(self.answers("Save", Tone::Main, cx)),
+                .foot(self.answers("Save", Tone::Main, cx)),
             Ask::New { base, head, draft } => self.new_question(base, head, *draft, cx),
             Ask::Pick(pick) => self.pick_question(*pick, cx),
         };
@@ -69,6 +116,7 @@ impl Pulls {
                 .occlude()
                 .child(
                     content
+                        .draw()
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 )
@@ -76,17 +124,16 @@ impl Pulls {
         )
     }
 
-    fn plate(&self, heading: &str) -> Div {
-        div()
-            .w(px((self.room - 40.0).clamp(300.0, 620.0)))
-            .p(px(24.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .rounded(px(24.0))
-            .bg(solid())
-            .shadow(shadow())
-            .child(title(heading.to_owned()))
+    fn plate(&self, heading: &str) -> Plate {
+        Plate {
+            width: (self.room - 40.0).clamp(300.0, 620.0),
+            content: div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(title(heading.to_owned())),
+            foot: None,
+        }
     }
 
     /// The row with the final answer, and why it can't be given yet.
@@ -132,9 +179,9 @@ impl Pulls {
         )
     }
 
-    fn merge_question(&self, way: Way, later: bool, cx: &mut Context<Self>) -> Div {
+    fn merge_question(&self, way: Way, later: bool, cx: &mut Context<Self>) -> Plate {
         let (Some(home), Some(pull)) = (&self.home, &self.pull) else {
-            return div();
+            return self.plate("Merge");
         };
         let ways = home.ways.iter().map(|one| {
             let one = *one;
@@ -194,10 +241,10 @@ impl Pulls {
         .when(way != Way::Rebase, |plate| {
             plate.child(self.title.clone()).child(self.body.clone())
         })
-        .child(self.answers(yes, Tone::Main, cx))
+        .foot(self.answers(yes, Tone::Main, cx))
     }
 
-    fn review_question(&self, verdict: Verdict, cx: &mut Context<Self>) -> Div {
+    fn review_question(&self, verdict: Verdict, cx: &mut Context<Self>) -> Plate {
         let drafts = self.my_drafts().map_or(0, |drafts| drafts.list.len());
         let mine = match (&self.home, &self.pull) {
             (Some(home), Some(pull)) => home.me == pull.summary.author,
@@ -246,10 +293,10 @@ impl Pulls {
                     }))),
                 )))
             })
-            .child(self.answers(yes, Tone::Main, cx))
+            .foot(self.answers(yes, Tone::Main, cx))
     }
 
-    fn new_question(&self, base: &str, head: &str, draft: bool, cx: &mut Context<Self>) -> Div {
+    fn new_question(&self, base: &str, head: &str, draft: bool, cx: &mut Context<Self>) -> Plate {
         let branches = self.branches.clone();
         let column =
             |heading: &'static str, picked: &str, is_base: bool, cx: &mut Context<Self>| {
@@ -281,7 +328,7 @@ impl Pulls {
                     .child(
                         div()
                             .id(heading)
-                            .h(px(150.0))
+                            .h(px(116.0))
                             .p(px(4.0))
                             .rounded(px(12.0))
                             .bg(rgb(0x15171a))
@@ -300,6 +347,7 @@ impl Pulls {
                     .child(column("The branch with your changes", head, false, cx))
                     .child(column("Goes into", base, true, cx)),
             )
+            .children(self.push_first(cx))
             .child(self.title.clone())
             .child(self.body.clone())
             .child(
@@ -321,11 +369,45 @@ impl Pulls {
                     })),
                 ),
             )
-            .child(self.answers("Create pull request", Tone::Main, cx))
+            .foot(self.answers("Create pull request", Tone::Main, cx))
     }
 
-    fn pick_question(&self, pick: Pick, cx: &mut Context<Self>) -> Div {
-        let Some(pull) = &self.pull else { return div() };
+    /// Offers to push the current branch, if GitHub doesn't have all of it.
+    fn push_first(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let unpushed = self.to_push()?;
+        let branch = unpushed.branch.clone();
+        let text = match unpushed.commits {
+            None => format!("{branch} is not on GitHub yet."),
+            Some(1) => format!("1 commit of {branch} is not on GitHub yet."),
+            Some(count) => format!("{count} commits of {branch} are not on GitHub yet."),
+        };
+        Some(
+            div()
+                .pl(px(14.0))
+                .pr(px(8.0))
+                .py(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .rounded(px(14.0))
+                .bg(rgb(0x3d3420))
+                .text_size(px(15.0))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(button(
+                    "push first",
+                    "Push it",
+                    Tone::Plain,
+                    Some(Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PullsEvent::WantsPush(branch.clone()));
+                    }))),
+                )),
+        )
+    }
+
+    fn pick_question(&self, pick: Pick, cx: &mut Context<Self>) -> Plate {
+        let Some(pull) = &self.pull else {
+            return self.plate("Pick");
+        };
         let labels: Vec<String> = pull.summary.labels.iter().map(|l| l.name.clone()).collect();
         let base = vec![pull.summary.base.clone()];
         let (heading, on) = match pick {
@@ -398,7 +480,7 @@ impl Pulls {
                     .children(words.map(|text| div().p(px(8.0)).text_color(soft()).child(text)))
                     .children(rows),
             )
-            .child(
+            .foot(
                 div()
                     .mt(px(6.0))
                     .flex()
