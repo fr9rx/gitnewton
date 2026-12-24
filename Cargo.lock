@@ -1635,12 +1635,16 @@ dependencies = [
  "gpui_platform",
  "image",
  "raw-window-handle",
+ "unicode-segmentation",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "gitnewton-core"
 version = "0.1.0"
+dependencies = [
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "gitnewton-glass"

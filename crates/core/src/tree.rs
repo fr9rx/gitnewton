@@ -26,9 +26,11 @@ pub struct Branch {
     pub here: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileChange {
     pub path: String,
+    /// Where a renamed file came from.
+    pub old_path: Option<String>,
     pub added: u32,
     pub removed: u32,
 }
@@ -40,10 +42,36 @@ pub struct Commit {
     pub column: u32,
     /// Indexes of older commits. The first parent is the line this commit continues.
     pub parents: Vec<usize>,
+    /// The first parent exists, but is not loaded, so it is missing in `parents`.
+    pub goes_on: bool,
     pub message: String,
     pub author: String,
     pub date: String,
-    pub files: Vec<FileChange>,
+    /// None until somebody asks for them.
+    pub files: Option<Vec<FileChange>>,
+}
+
+impl Commit {
+    /// Enough of the id to recognise it.
+    pub fn short_id(&self) -> &str {
+        self.id.get(..8).unwrap_or(&self.id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    Here,
+    Local,
+    Remote,
+    Tag,
+}
+
+/// Something that points at a commit and is not already shown as a branch's name.
+#[derive(Clone, Debug)]
+pub struct Mark {
+    pub commit: usize,
+    pub text: String,
+    pub kind: MarkKind,
 }
 
 /// A straight piece of a branch's line.
@@ -60,19 +88,30 @@ pub struct Tree {
     /// Oldest first; columns never decrease.
     pub commits: Vec<Commit>,
     pub pieces: Vec<Piece>,
+    pub marks: Vec<Mark>,
 }
 
 impl Tree {
-    pub fn new(branches: Vec<Branch>, commits: Vec<Commit>) -> Self {
+    pub fn new(branches: Vec<Branch>, commits: Vec<Commit>, marks: Vec<Mark>) -> Self {
         let mut tree = Self {
             branches,
             commits,
             pieces: Vec::new(),
+            marks,
         };
         for index in 0..tree.commits.len() {
             let commit = &tree.commits[index];
             let to = tree.position(index);
+            if commit.goes_on {
+                // A stub towards the commits that are not loaded.
+                tree.pieces.push(Piece {
+                    from: [to[0] - COLUMN, to[1]],
+                    to,
+                    branch: commit.branch as u32,
+                });
+            }
             for (nth, &parent) in commit.parents.iter().enumerate() {
+                let nth = nth + commit.goes_on as usize;
                 let from = tree.position(parent);
                 // A merge line belongs to the branch that was merged.
                 let branch = if nth == 0 {
@@ -92,6 +131,17 @@ impl Tree {
             commit.column as f32 * COLUMN,
             self.branches[commit.branch].row as f32 * ROW,
         ]
+    }
+
+    /// The current commit.
+    pub fn here(&self) -> Option<usize> {
+        let branch = self.branches.iter().position(|branch| branch.here);
+        branch
+            .and_then(|branch| self.commits_of(branch).next_back())
+            .or_else(|| {
+                let mark = self.marks.iter().find(|mark| mark.kind == MarkKind::Here);
+                mark.map(|mark| mark.commit)
+            })
     }
 
     /// The commits of a branch, oldest first.
@@ -219,7 +269,7 @@ mod tests {
 
     #[test]
     fn an_empty_tree_is_fine() {
-        let tree = Tree::new(Vec::new(), Vec::new());
+        let tree = Tree::default();
         assert_eq!(tree.last_column(), 0);
         assert!(tree.commits_between(0, 10).is_empty());
     }

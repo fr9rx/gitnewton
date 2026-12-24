@@ -127,21 +127,25 @@ pub fn mockup() -> Tree {
                 branch,
                 column,
                 parents: parents.to_vec(),
+                goes_on: false,
                 message: message.into(),
                 author: author.into(),
                 date: date.into(),
-                files: files
-                    .iter()
-                    .map(|&(path, added, removed)| FileChange {
-                        path: path.into(),
-                        added,
-                        removed,
-                    })
-                    .collect(),
+                files: Some(
+                    files
+                        .iter()
+                        .map(|&(path, added, removed)| FileChange {
+                            path: path.into(),
+                            old_path: None,
+                            added,
+                            removed,
+                        })
+                        .collect(),
+                ),
             },
         )
         .collect();
-    Tree::new(branches, commits)
+    Tree::new(branches, commits, Vec::new())
 }
 
 /// A long history: a main line with short branches above and below it, four rows deep.
@@ -200,7 +204,7 @@ pub fn generated(count: usize) -> Tree {
         column += 1;
     }
     branches[0].here = true;
-    Tree::new(branches, commits)
+    Tree::new(branches, commits, Vec::new())
 }
 
 fn branch(name: String, index: usize, row: i32) -> Branch {
@@ -221,14 +225,16 @@ fn commit(index: usize, branch: usize, column: u32, parents: Vec<usize>) -> Comm
         branch,
         column,
         parents,
+        goes_on: false,
         message: format!("Generated commit {index}"),
         author: "Nobody".into(),
         date: "24 Dec 2026, 12:00".into(),
-        files: vec![FileChange {
+        files: Some(vec![FileChange {
             path: format!("src/file_{index}.rs"),
+            old_path: None,
             added: (index % 90) as u32 + 1,
             removed: (index % 13) as u32,
-        }],
+        }]),
     }
 }
 
