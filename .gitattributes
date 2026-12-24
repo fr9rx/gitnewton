@@ -1,0 +1,4 @@
+# Keep the vendored crates byte for byte as published.
+vendor/** -text
+*.ttf binary
+*.png binary

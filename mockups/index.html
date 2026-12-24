@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gitnewton branch tree</title>
+<meta name="claude:search" content="Interactive mockup of a desktop Git app with a horizontal branch tree. Commits are flat, clear liquid glass discs on clear glass tubes that run left to right on a dark window and curve where branches split and merge. The view glides when the mouse nears the left or right side. Pointing at a commit or branch grows a liquid glass box with its details; clicking opens the changes. Also known as a commit graph, git graph or Git client prototype.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Mono&family=Fira+Sans:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#191b1f;--solid:#22252b;--ink:#f3f4f1;--soft:#b9bec6;--line:#e8eae6;--add:#5fd46c;--del:#ff8b7d}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+html{overflow:clip}
+body{position:relative;margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Fira Sans",system-ui,sans-serif;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#tree{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none;user-select:none}
+#tree.drag{cursor:grabbing}
+.seg{fill:none;stroke:var(--line);stroke-width:5;transition:stroke .18s,stroke-width .18s;pointer-events:none}
+.hit{fill:none;stroke:transparent;stroke-width:30;pointer-events:stroke;cursor:pointer}
+.br{transition:opacity .2s}
+.dim .br:not(.on){opacity:.3}
+.br.on .seg{stroke:var(--c);stroke-width:8}
+.node{cursor:pointer;outline:none}
+.node circle{fill:var(--c);stroke:var(--line);stroke-width:5;transform-box:fill-box;transform-origin:center;transition:transform .2s cubic-bezier(.3,1.6,.5,1),stroke .18s}
+.node .halo{fill:var(--c);stroke:none;opacity:0;transition:opacity .18s,transform .25s}
+.node.on .halo{opacity:.35;transform:scale(1.5)}
+.node.on .dot{transform:scale(1.14);stroke:#fff}
+.node:focus-visible .dot{stroke:#fff;stroke-width:9}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:none}
+.gl #gl{display:block}
+.gl .seg,.gl #dotted,.gl .halo{display:none}
+.gl .node .dot{fill:transparent;stroke:transparent;transform:none}
+.gl .node:focus-visible .dot{stroke:#fff;stroke-width:3}
+.name{fill:var(--c);font-weight:700;font-size:23px;cursor:pointer}
+.here{fill:var(--ink);font-size:16px;font-weight:500}
+.glass{background:rgba(38,42,50,.42);-webkit-backdrop-filter:blur(12px) saturate(1.4);backdrop-filter:blur(12px) saturate(1.4);
+ box-shadow:inset 0 1px 1px rgba(255,255,255,.55),inset 1px 0 1px rgba(255,255,255,.18),inset 0 -1px 1px rgba(255,255,255,.2),0 14px 36px rgba(0,0,0,.38)}
+#side{position:absolute;left:14px;top:14px;bottom:14px;width:226px;border-radius:26px;padding:18px 10px;display:flex;flex-direction:column;gap:2px;overflow:auto}
+#side h1{font-size:23px;line-height:1.1;margin:0 10px 4px}
+#side p{margin:0 10px 14px;color:var(--soft);font-size:14px}
+#side button{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 10px;border-radius:14px;text-align:left}
+#side button:hover,#side button.on{background:rgba(255,255,255,.13)}
+#side i{flex:none;width:15px;height:15px;border-radius:50%;background:var(--c)}
+#side span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#side small{margin-left:auto;flex:none;color:var(--soft);font-size:13px}
+#bar{position:absolute;right:14px;top:14px;height:56px;border-radius:28px;padding:6px 8px;display:flex;align-items:center;gap:2px}
+#bar button{min-width:44px;height:44px;padding:0 13px;border-radius:22px}
+#bar button:hover{background:rgba(255,255,255,.15)}
+#tip{position:absolute;left:0;top:0;width:324px;height:158px;border-radius:26px;padding:17px 20px;pointer-events:none;visibility:hidden;will-change:transform}
+#tip div{height:100%;display:flex;flex-direction:column;animation:swap .16s}
+@keyframes swap{from{opacity:0}}
+#tip b{font-size:18px;line-height:1.25;font-weight:700;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#tip p{margin:4px 0 0;font-size:15px;color:#dfe2e6}
+#tip p:last-child{margin-top:auto;color:var(--ink);font-weight:500}
+.a{color:var(--add)}.d{color:var(--del)}
+#more{position:absolute;right:14px;top:84px;bottom:14px;width:min(430px,calc(100% - 28px));background:var(--solid);border-radius:22px;padding:20px;overflow:auto;transform:translateX(calc(100% + 30px));visibility:hidden;transition:transform .34s cubic-bezier(.2,.9,.25,1),visibility .34s;box-shadow:0 14px 40px rgba(0,0,0,.45)}
+#more.open{transform:none;visibility:visible}
+#more h2{font-size:22px;line-height:1.2;margin:0 48px 6px 0}
+#more p{margin:0 0 16px;color:var(--soft);font-size:15px}
+#more ul{list-style:none;margin:0 0 18px;padding:0}
+#more li{display:flex;gap:12px;padding:9px 0;border-top:1px solid #3a3e46;font-size:15px}
+#more li span:first-child{flex:1;overflow-wrap:anywhere}
+#more pre{margin:0;padding:12px 0;background:#15171a;border-radius:12px;font:14px/1.6 "Fira Mono",monospace;overflow-x:auto}
+#more pre span{display:block;padding:0 14px;width:max-content;min-width:100%}
+#more pre .a{background:#17301d}#more pre .d{background:#3a1e1c}
+#shut{position:absolute;right:12px;top:12px;width:44px;height:44px;border-radius:22px;font-size:24px}
+#shut:hover{background:#363a43}
+#note{position:absolute;left:254px;bottom:14px;margin:0;padding:6px 12px;border-radius:12px;background:var(--solid);font-size:14px;color:var(--soft);pointer-events:none;max-width:calc(100% - 280px)}
+#say{position:absolute;left:50%;bottom:58px;transform:translate(-50%,20px);opacity:0;transition:.25s;background:var(--ink);color:#191b1f;padding:10px 16px;border-radius:14px;pointer-events:none;width:max-content;max-width:calc(100% - 32px)}
+#say.open{opacity:1;transform:translate(-50%,0)}
+@media(max-width:640px){#side{display:none}#note{left:16px;max-width:calc(100% - 32px)}#more{top:auto;height:62%}#tip{width:300px}}
+@media(prefers-reduced-motion:reduce){*,*::before{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<canvas id="gl" aria-hidden="true"></canvas>
+<svg id="tree" role="group" aria-label="Branch tree"></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="defs"></defs></svg>
+<nav id="side" class="glass" aria-label="Branches"><h1>gitnewton</h1><p>7 branches, 1 not pushed</p></nav>
+<div id="bar" class="glass">
+<button id="push">Push 2</button><button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button><button id="fit">Fit</button>
+</div>
+<p id="note">Sample project. Move the mouse to either side to travel, point at a commit or branch for details, scroll to zoom.</p>
+<div id="tip" class="glass" role="status"></div>
+<aside id="more" aria-label="Commit changes"><button id="shut" aria-label="Close">×</button><div id="body"></div></aside>
+<div id="say" role="status"></div>
+<script>
+{
+const $=i=>document.getElementById(i),S=104,R=112,calm=matchMedia('(prefers-reduced-motion: reduce)');
+const B={
+ main:{c:'#25b83a',y:0,up:0,by:'Everyone',st:'Up to date with GitHub',pr:'Protected branch'},
+ 'hover-boxes':{c:'#2489ff',y:-1,up:1,by:'You',st:'Merged into main',pr:'Pull request #4 merged'},
+ 'diff-view':{c:'#ff9114',y:1,up:0,by:'Mina',st:'Merged into main',pr:'Pull request #6 merged'},
+ 'tree-zoom':{c:'#ae7bff',y:-1,up:1,by:'You',st:'Merged into main',pr:'Pull request #9 merged'},
+ 'zoom-to-pointer':{c:'#19bfc4',y:-2,up:1,by:'You',st:'2 ahead, 0 behind GitHub',pr:'No pull request yet',here:1},
+ 'safe-push':{c:'#ff5f73',y:1,up:0,by:'Theo',st:'3 ahead, 2 behind main',pr:'Pull request #12 open, checks passed'},
+ 'ci-logs':{c:'#e5c321',y:2,up:0,by:'Mina',st:'2 ahead, 3 behind main',pr:'Pull request #11 open, 1 check failed'}
+};
+// id, branch, slot, parents, message, author, date, files [path, added, removed]
+const C=[
+['a1f0c22','main',0,[],'Create the project','You','1 Dec 2026, 09:12',[['Cargo.toml',14,0],['src/main.rs',6,0]]],
+['b83d19e','main',1,['a1f0c22'],'Run git and read its output','You','2 Dec 2026, 16:40',[['core/src/git.rs',118,0],['core/src/lib.rs',9,1]]],
+['c40a7b1','hover-boxes',2,['b83d19e'],'Draw the first glass box','You','3 Dec 2026, 11:05',[['window/src/glass.rs',86,0]]],
+['d92e5f0','main',3,['b83d19e'],'Read branch names and commit times','Mina','4 Dec 2026, 10:21',[['core/src/branch.rs',74,3]]],
+['e17bb34','hover-boxes',3,['c40a7b1'],'Grow the box out of the commit','You','4 Dec 2026, 18:33',[['window/src/glass.rs',41,12],['window/src/spring.rs',52,0]]],
+['f6620ad','main',4,['d92e5f0'],'Show changed files in the sidebar','Theo','5 Dec 2026, 13:48',[['window/src/sidebar.rs',97,8]]],
+['07cd8e9','hover-boxes',5,['e17bb34'],'Stop the box flickering between points','You','6 Dec 2026, 20:14',[['window/src/glass.rs',19,27]]],
+['18b4f7c','diff-view',5,['f6620ad'],'Read diffs line by line','Mina','6 Dec 2026, 21:02',[['core/src/diff.rs',133,0]]],
+['29ae601','main',6,['f6620ad','07cd8e9'],'Merge hover-boxes','You','7 Dec 2026, 09:30',[['window/src/glass.rs',146,0],['window/src/spring.rs',52,0]]],
+['3ad97b5','diff-view',6,['18b4f7c'],'Only draw the lines on screen','Mina','7 Dec 2026, 15:17',[['window/src/diff.rs',88,31]]],
+['4bf2c08','diff-view',7,['3ad97b5'],'Colour added and removed lines','Mina','8 Dec 2026, 12:09',[['window/src/diff.rs',24,6],['window/src/theme.rs',11,2]]],
+['5c0e9d3','main',8,['29ae601','4bf2c08'],'Merge diff-view','Mina','9 Dec 2026, 10:44',[['core/src/diff.rs',133,0],['window/src/diff.rs',112,0]]],
+['6d71ba4','tree-zoom',9,['5c0e9d3'],'Drag the tree to move around','You','10 Dec 2026, 17:26',[['window/src/tree.rs',63,4]]],
+['7e85c1f','ci-logs',9,['5c0e9d3'],'List GitHub Actions runs','Mina','10 Dec 2026, 18:50',[['core/src/ci.rs',91,0]]],
+['8f19d62','main',10,['5c0e9d3'],'Open the window in under a second','Theo','11 Dec 2026, 11:37',[['window/src/main.rs',22,48]]],
+['90a3ec7','tree-zoom',10,['6d71ba4'],'Zoom with the scroll wheel','You','11 Dec 2026, 19:03',[['window/src/tree.rs',37,9]]],
+['a2b6f18','tree-zoom',11,['90a3ec7'],'Load older commits while moving','You','12 Dec 2026, 14:55',[['core/src/log.rs',58,16],['window/src/tree.rs',20,3]]],
+['b4c801d','safe-push',11,['8f19d62'],'Show what a force push would replace','Theo','12 Dec 2026, 16:12',[['core/src/push.rs',72,5]]],
+['c5d92fa','zoom-to-pointer',11,['90a3ec7'],'Keep the point under the mouse still','You','12 Dec 2026, 21:40',[['window/src/tree.rs',29,14]]],
+['d7ea34b','main',12,['8f19d62','a2b6f18'],'Merge tree-zoom','You','14 Dec 2026, 09:58',[['window/src/tree.rs',120,0],['core/src/log.rs',58,16]]],
+['e8fb456','ci-logs',12,['7e85c1f'],'Fold long logs around the failure','Mina','14 Dec 2026, 13:20',[['core/src/ci.rs',45,12],['window/src/logs.rs',79,0]]],
+['f90c567','zoom-to-pointer',13,['c5d92fa'],'Ease the zoom to a stop','You','15 Dec 2026, 20:31',[['window/src/spring.rs',18,7]]],
+['0a1d678','safe-push',13,['b4c801d'],'Refuse if someone else has pushed','Theo','15 Dec 2026, 22:05',[['core/src/push.rs',34,11],['core/tests/push.rs',66,0]]],
+['1b2e789','main',14,['d7ea34b'],'Prepare version 0.1','You','16 Dec 2026, 10:15',[['Cargo.toml',2,2],['README.md',38,5]]],
+['2c3f89a','zoom-to-pointer',15,['f90c567'],'Limit how far the tree can zoom','You','17 Dec 2026, 18:47',[['window/src/tree.rs',12,4]]],
+['3d409ab','safe-push',15,['0a1d678'],'Explain a refused push in plain words','Theo','17 Dec 2026, 19:26',[['window/src/push.rs',47,9]]]
+].map(([id,b,s,p,msg,by,at,f])=>({id,b,p,msg,by,at,f,x:s*S,y:B[b].y*R}));
+const by=Object.fromEntries(C.map(c=>[c.id,c]));
+
+const link=(a,b,late)=>{
+ if(a.y===b.y)return`M${a.x} ${a.y}H${b.x}`;
+ const v=late?b.x-S/2:a.x+S/2,d=Math.sign(b.y-a.y),r=S/2;
+ return`M${a.x} ${a.y}H${v-r}Q${v} ${a.y} ${v} ${a.y+d*r}V${b.y-d*r}Q${v} ${b.y} ${v+r} ${b.y}H${b.x}`};
+const segs={};for(const n in B)segs[n]=[];
+for(const c of C)c.p.forEach((p,i)=>segs[i?by[p].b:c.b].push(link(by[p],c,i>0)));
+
+const order=Object.keys(B).sort((a,b)=>(a==='main')-(b==='main'));
+$('tree').innerHTML=`<defs><pattern id="dots" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="13" cy="13" r="1.5" fill="#4b5059"/></pattern></defs>
+<g id="w"><rect id="dotted" x="-4000" y="-3000" width="10000" height="6000" fill="url(#dots)"/>`+
+order.map(n=>`<g class="br" data-b="${n}" style="--c:${B[n].c}">${segs[n].map(d=>`<path class="seg" d="${d}"/>`).join('')}<path class="hit" data-line="${n}" d="${segs[n].join('')}"/></g>`).join('')+
+order.map(n=>{const cs=C.filter(c=>c.b===n),f=cs[0],l=cs.at(-1),t=B[n];
+ return`<g class="br" data-b="${n}" style="--c:${t.c}">`+cs.map(c=>`<g class="node" tabindex="0" role="button" data-id="${c.id}" aria-label="${c.msg}, ${c.by}"><circle class="halo" cx="${c.x}" cy="${c.y}" r="25"/><circle class="dot" cx="${c.x}" cy="${c.y}" r="25"/></g>`).join('')+
+ `<text class="name" data-line="${n}" x="${f.x-25}" y="${f.y+(t.up?-42:58)}">${n}</text>`+(t.here?`<text class="here" x="${l.x+40}" y="${l.y+6}">You are here</text>`:'')+'</g>'}).join('')+'</g>';
+$('side').insertAdjacentHTML('beforeend',Object.entries(B).map(([n,b])=>`<button data-go="${n}" style="--c:${b.c}"><i></i><span>${n}</span><small>${b.here?'here':''}</small></button>`).join(''));
+
+/* Glass: a map tells the browser how far to bend what is behind each pixel. */
+const chrome=!!window.chrome||/Chrome\//.test(navigator.userAgent);
+const glass=(el,rad,blur)=>{
+ const w=el.offsetWidth,h=el.offsetHeight;if(!chrome||!w||!h||el.dataset.k===w+'x'+h)return;el.dataset.k=w+'x'+h;
+ const cv=document.createElement('canvas');cv.width=w;cv.height=h;const g=cv.getContext('2d'),m=g.createImageData(w,h),z=26;
+ for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i+=4){
+  const px=x+.5-w/2,py=y+.5-h/2,qx=Math.abs(px)-w/2+rad,qy=Math.abs(py)-h/2+rad;
+  let nx=0,ny=0,d;
+  if(qx>0&&qy>0){const l=Math.hypot(qx,qy);d=rad-l;nx=qx/l;ny=qy/l}else if(qx>qy){d=rad-qx;nx=1}else{d=rad-qy;ny=1}
+  const k=d<z?Math.pow(1-Math.max(d,0)/z,2):0;
+  m.data[i]=128-Math.sign(px)*nx*k*127;m.data[i+1]=128-Math.sign(py)*ny*k*127;m.data[i+2]=128;m.data[i+3]=255}
+ g.putImageData(m,0,0);const id='g-'+el.id;$(id)?.remove();
+ $('defs').insertAdjacentHTML('beforeend',`<filter id="${id}" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feImage href="${cv.toDataURL()}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="m"/><feGaussianBlur in="SourceGraphic" stdDeviation="${blur}" result="b"/><feDisplacementMap in="b" in2="m" scale="76" xChannelSelector="R" yChannelSelector="G"/></filter>`);
+ el.style.backdropFilter=`url(#${id}) saturate(1.35)`};
+const glassAll=()=>{glass($('tip'),26,3);glass($('side'),26,5);glass($('bar'),28,3)};
+const ro=new ResizeObserver(glassAll);['tip','side','bar'].forEach(i=>ro.observe($(i)));
+
+/* Liquid glass tree. The shape is worked out once as a distance map, then every frame only looks it up. */
+const names=Object.keys(B),lit=names.map(()=>0),pop=C.map(()=>0);let dim=0,litOn=null,popOn=null;
+const paint=(()=>{
+ const cv=$('gl'),g=cv.getContext('webgl2',{alpha:false,antialias:false});
+ if(!g||!g.getExtension('EXT_color_buffer_float'))return null;
+ const X=-120,Y=-2*R-120,W=15*S+240,H=4*R+240,P=[];
+ const flat=d=>{const o=[];let x,y;for(const[,c,a]of d.matchAll(/([MHVQ])([^MHVQ]*)/g)){const q=a.trim().split(/\s+/).map(Number);
+  if(c==='M')[x,y]=q;else if(c==='H'){o.push([x,y,q[0],y]);x=q[0]}else if(c==='V'){o.push([x,y,x,q[0]]);y=q[0]}
+  else{let a=x,b=y;for(let i=1;i<=10;i++){const t=i/10,u=1-t,m=u*u*x+2*u*t*q[0]+t*t*q[2],n=u*u*y+2*u*t*q[1]+t*t*q[3];o.push([a,b,m,n]);a=m;b=n}[x,y]=[q[2],q[3]]}}return o};
+ names.forEach((n,b)=>segs[n].forEach(d=>flat(d).forEach(s=>P.push([...s,b,8.5,-1,0]))));
+ C.forEach((c,i)=>P.push([c.x,c.y,c.x,c.y,names.indexOf(c.b),28,i,0]));
+ const head='#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;\n';
+ const make=f=>{const p=g.createProgram();for(const[t,s]of[[g.VERTEX_SHADER,'void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}'],[g.FRAGMENT_SHADER,f]]){const o=g.createShader(t);g.shaderSource(o,head+s);g.compileShader(o);if(!g.getShaderParameter(o,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(o));g.attachShader(p,o)}g.linkProgram(p);return p};
+ const tex=(i,f,w,h,fmt,type,data,filter)=>{const t=g.createTexture();g.activeTexture(g.TEXTURE0+i);g.bindTexture(g.TEXTURE_2D,t);g.texImage2D(g.TEXTURE_2D,0,f,w,h,0,fmt,type,data);for(const[k,x]of[[g.TEXTURE_MIN_FILTER,filter],[g.TEXTURE_MAG_FILTER,filter],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,x);return t};
+ const pal=names.flatMap(n=>[1,3,5].map(i=>parseInt(B[n].c.slice(i,i+2),16)/255));
+ const u=(p,n)=>g.getUniformLocation(p,n);
+ try{
+ const bake=make(`uniform sampler2D prims;uniform int count;uniform vec2 org;uniform vec3 pal[7];
+layout(location=0)out vec4 A;layout(location=1)out vec4 Col;layout(location=2)out vec4 Id;
+float smin(float a,float b,float k){float h=max(k-abs(a-b),0.)/k;return min(a,b)-h*h*k*.25;}
+void main(){vec2 p=gl_FragCoord.xy+org;float tube[7];for(int i=0;i<7;i++)tube[i]=999.;float node=999.;int ni=0,nb=0;
+for(int i=0;i<count;i++){vec4 s=texelFetch(prims,ivec2(0,i),0),q=texelFetch(prims,ivec2(1,i),0);vec2 a=p-s.xy,b=s.zw-s.xy;
+float d=length(a-b*clamp(dot(a,b)/max(dot(b,b),1e-4),0.,1.))-q.y;int k=int(q.x);if(q.z<0.)tube[k]=min(tube[k],d);else if(d<node){node=d;ni=int(q.z);nb=k;}}
+float t=999.,best=node;int id=nb;vec3 c=pal[nb]*exp(-node/3.5);float w=exp(-node/3.5);
+for(int i=0;i<7;i++){t=smin(t,tube[i],9.);float e=exp(-tube[i]/3.5);c+=pal[i]*e;w+=e;if(tube[i]<best){best=tube[i];id=i;}}
+A=vec4(t,node,0,1);Col=vec4(c/max(w,1e-20),1);if(w<1e-18)Col=vec4(0,0,0,1);Id=vec4(float(id)/255.,float(ni)/255.,0,1);}`);
+ const data=new Float32Array(P.flat());
+ tex(3,g.RGBA32F,2,P.length,g.RGBA,g.FLOAT,data,g.NEAREST);
+ const fb=g.createFramebuffer();g.bindFramebuffer(g.FRAMEBUFFER,fb);
+ [tex(0,g.RGBA16F,W,H,g.RGBA,g.HALF_FLOAT,null,g.LINEAR),tex(1,g.RGBA8,W,H,g.RGBA,g.UNSIGNED_BYTE,null,g.LINEAR),tex(2,g.RGBA8,W,H,g.RGBA,g.UNSIGNED_BYTE,null,g.NEAREST)].forEach((t,i)=>g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0+i,g.TEXTURE_2D,t,0));
+ g.drawBuffers([0,1,2].map(i=>g.COLOR_ATTACHMENT0+i));
+ if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)return null;
+ g.useProgram(bake);g.uniform1i(u(bake,'prims'),3);g.uniform1i(u(bake,'count'),P.length);g.uniform2f(u(bake,'org'),X,Y);g.uniform3fv(u(bake,'pal'),pal);
+ g.viewport(0,0,W,H);g.drawArrays(g.TRIANGLES,0,3);g.bindFramebuffer(g.FRAMEBUFFER,null);
+ const pr=make(`uniform sampler2D A,Col,Id;uniform vec2 size,pan,org,box;uniform float dpr,zoom,dim,lit[7],pop[${C.length}];out vec4 o;
+vec2 uv(vec2 p){return(p-org)/box;}
+vec2 inside(vec2 p){return clamp(p,org+1.,org+box-1.);}
+vec2 dist(vec2 p){vec2 q=inside(p);return texture(A,uv(q)).rg+length(p-q);}
+ivec2 ids(vec2 p){return ivec2(texture(Id,uv(inside(p))).rg*255.+.5);}
+mat2 slope(vec2 p){vec2 e=vec2(1.2,0);vec2 x=dist(p+e.xy)-dist(p-e.xy),y=dist(p+e.yx)-dist(p-e.yx);return mat2(x.x,y.x,x.y,y.y);}
+float fade(int b){return 1.-.75*dim*(1.-lit[b]);}
+vec3 ground(vec2 p){vec2 c=mod(p,26.)-13.;float px=1./(zoom*dpr);float d=1.-smoothstep(1.7-px,1.7+px,length(c));return vec3(.098,.106,.122)+vec3(.27,.29,.33)*d;}
+/* Light on a bevelled edge: bright towards the lamp, a softer answer on the far side. */
+float shine(vec2 n,float k){vec2 l=normalize(vec2(-.5,-.86));float a=dot(n,l);
+return smoothstep(.25,.95,k)*(.16+.7*pow(max(a,0.),1.6)+.42*pow(max(-a,0.),2.2));}
+/* The dotted ground with shadows and the clear tubes lying on it. */
+vec3 scene(vec2 p){float px=1./(zoom*dpr);vec2 q=p-vec2(5.,10.),ds=dist(q);
+vec3 g=ground(p)*(1.-.5*(1.-smoothstep(-6.,13.,min(ds.x,ds.y)))*fade(ids(q).x));
+float d=dist(p).x;if(d>2.*px)return g;
+vec2 n=normalize(slope(p)[0]+1e-5);float k=1.-clamp(-d/7.,0.,1.),bend=k*k*12.;
+vec3 b=vec3(ground(p-n*bend*.8).r,ground(p-n*bend).g,ground(p-n*bend*1.2).b);
+int id=ids(p).x;vec3 v=b*1.1+.085+.2*lit[id]+shine(n,k);
+return mix(g,mix(g,v,fade(id)),1.-smoothstep(-px,px,d));}
+void main(){vec2 s=vec2(gl_FragCoord.x,size.y-gl_FragCoord.y)/dpr,p=(s-pan)/zoom;float px=1./(zoom*dpr);
+ivec2 id=ids(p);float up=pop[id.y],d=dist(p).y-4.*up;vec3 r=scene(p);
+if(d<2.*px){
+/* A flat disc: only the outer 7 units are bevelled, the middle is a plain pane. */
+vec2 n=normalize(slope(p)[1]+1e-5);float k=1.-clamp(-d/7.,0.,1.),bend=k*k*20.;
+vec3 b=vec3(ground(p-n*bend*.86).r,ground(p-n*bend).g,ground(p-n*bend*1.14).b);
+vec3 v=b*.95+.15+.3*up+.2*lit[id.x]+shine(n,k)*1.1+.1*smoothstep(.55,1.,k);
+r=mix(r,mix(ground(p)*.8,v,fade(id.x)),1.-smoothstep(-px,px,d));
+}else r+=up*exp(-d/6.)*.22;
+o=vec4(r,1);}`);
+ g.useProgram(pr);['A','Col','Id'].forEach((n,i)=>g.uniform1i(u(pr,n),i));g.uniform2f(u(pr,'org'),X,Y);g.uniform2f(u(pr,'box'),W,H);
+ const U=Object.fromEntries(['size','pan','dpr','zoom','dim','lit','pop'].map(n=>[n,u(pr,n)]));
+ cv.addEventListener('webglcontextlost',()=>document.body.classList.remove('gl'));
+ document.body.classList.add('gl');
+ return v=>{const r=Math.min(devicePixelRatio||1,1.5),w=Math.round(innerWidth*r),h=Math.round(innerHeight*r);
+  if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+  g.viewport(0,0,w,h);g.uniform2f(U.size,w,h);g.uniform2f(U.pan,v.x,v.y);g.uniform1f(U.dpr,r);g.uniform1f(U.zoom,v.k);g.uniform1f(U.dim,dim);g.uniform1fv(U.lit,lit);g.uniform1fv(U.pop,pop);g.drawArrays(g.TRIANGLES,0,3)};
+ }catch(e){console.error(e);return null}
+})();
+
+/* View: pan and zoom ease towards a goal. */
+const wide=()=>innerWidth>640,left=()=>wide()?254:0;
+const v={x:0,y:0,k:1},goal={x:0,y:0,k:1};
+const lim=k=>Math.min(2,Math.max(.35,k));
+const zoom=(f,cx,cy)=>{const k=lim(goal.k*f);goal.x=cx-(cx-goal.x)*k/goal.k;goal.y=cy-(cy-goal.y)*k/goal.k;goal.k=k;wake()};
+const mid=()=>[(left()+innerWidth)/2,innerHeight/2];
+const centre=(x,y)=>{const[a,b]=mid();goal.x=a-x*goal.k;goal.y=b-y*goal.k;wake()};
+const fit=()=>{goal.k=lim(Math.min((innerWidth-left()-90)/(15*S+150),(innerHeight-190)/(4*R+110)));centre(7.5*S+40,0)};
+
+/* Hover box: springs for place and size, so it can change its mind half way. */
+const tip=$('tip'),t={x:0,y:0,s:0,vx:0,vy:0,vs:0};let at=null,open=0,key='',timer,raf=0,last=0,drag=null,down=null;
+const sum=(c,i)=>c.f.reduce((n,f)=>n+f[i],0),n=(k,w)=>`${k} ${w}${k===1?'':'s'}`;
+const cardC=c=>`<div><b>${c.msg}</b><p>${c.by} on ${c.b}</p><p>${c.at}</p><p>${n(c.f.length,'file')} changed <span class="a">+${sum(c,1)}</span> <span class="d">−${sum(c,2)}</span></p></div>`;
+const cardB=(k,l=C.filter(c=>c.b===k).at(-1))=>`<div><b style="color:color-mix(in srgb,${B[k].c} 65%,#fff)">${k}</b><p>Last: ${l.msg}</p><p>${B[k].st}</p><p>${B[k].pr}</p></div>`;
+const light=(b,id)=>{litOn=b||null;popOn=id||null;$('tree').classList.toggle('dim',!!b);
+ document.querySelectorAll('.br').forEach(e=>e.classList.toggle('on',e.dataset.b===b));
+ document.querySelectorAll('.node').forEach(e=>e.classList.toggle('on',e.dataset.id===id))};
+const show=(k,html,p,b,id)=>{clearTimeout(timer);at=p;open=1;if(k!==key){key=k;tip.innerHTML=html;light(b,id)}wake()};
+const hide=(ms=130)=>{clearTimeout(timer);timer=setTimeout(()=>{open=0;key='';light();wake()},ms)};
+const showC=id=>{const c=by[id];show(id,cardC(c),{x:c.x,y:c.y,r:32},null,id)};
+const world=e=>({x:(e.clientX-v.x)/v.k,y:(e.clientY-v.y)/v.k});
+const showB=(b,p)=>show('b:'+b,cardB(b),{...p,r:16},b);
+
+const place=()=>{const w=tip.offsetWidth,h=tip.offsetHeight,ax=at.x*v.k+v.x,ay=at.y*v.k+v.y,g=at.r*v.k+12;
+ const x=Math.max(left()+8,Math.min(innerWidth-w-12,ax-w/2)),above=ay-g-h>(wide()?12:78);
+ let y=above?ay-g-h:ay+g;const b=$('bar').getBoundingClientRect();
+ if(above&&y<b.bottom+8&&x+w>b.left-8)y=ay+g;
+ return{x,y,ax,ay}};
+const spring=(o,p,q,to,dt,k,c)=>{o[q]+=((to-o[p])*k-o[q]*c)*dt;o[p]+=o[q]*dt};
+/* Travel: near the left or right side the view glides, faster the closer the mouse is. */
+let mouse=null,onNode=false,pv=0;
+const right=()=>innerWidth-($('more').classList.contains('open')&&wide()?$('more').offsetWidth+14:0);
+const travel=dt=>{
+ let f=0;const a=left(),b=right(),z=(b-a)*.24;
+ if(mouse&&!down&&!calm.matches)f=mouse.x<a+z?(a+z-mouse.x)/z:mouse.x>b-z?(b-z-mouse.x)/z:0;
+ f=Math.max(-1,Math.min(1,f));
+ if(onNode)pv=0;else pv+=(f*Math.abs(f)*1000-pv)*(1-Math.exp(-dt*7));
+ if(Math.abs(pv)<1&&!f){pv=0;return false}
+ const m=(a+b)/2,x=Math.max(Math.min(m-15*S*goal.k,goal.x),Math.min(Math.max(m,goal.x),goal.x+pv*dt)),dx=x-goal.x;
+ if(Math.abs(dx)<.01){if(Math.abs(pv)>1&&x!==goal.x+pv*dt)pv=0;return Math.abs(f)>0&&!onNode&&dx!==0}
+ goal.x+=dx;v.x+=dx;
+ if(mouse&&!down){const l=document.elementFromPoint(mouse.x,mouse.y)?.closest('#tree [data-line]');
+  if(l)showB(l.dataset.line,world({clientX:mouse.x,clientY:mouse.y}));else if(open&&key.startsWith('b:'))hide()}
+ return true};
+const ease=(a,i,to,dt)=>{if(a[i]===to)return false;a[i]+=(to-a[i])*(calm.matches?1:1-Math.exp(-dt*13));if(Math.abs(a[i]-to)<.004)a[i]=to;return true};
+const frame=now=>{
+ raf=0;const dt=Math.min(.032,(now-last)/1000||.016);last=now;let busy=travel(dt);
+ names.forEach((n,i)=>{if(ease(lit,i,n===litOn?1:0,dt))busy=true});C.forEach((c,i)=>{if(ease(pop,i,c.id===popOn?1:0,dt))busy=true});
+ {const d=[dim];if(ease(d,0,litOn?1:0,dt))busy=true;dim=d[0]}
+ const e=calm.matches||drag?1:1-Math.exp(-dt*16);
+ for(const q in v){v[q]+=(goal[q]-v[q])*e;if(Math.abs(goal[q]-v[q])>(q==='k'?.0005:.05))busy=true;else v[q]=goal[q]}
+ $('w').setAttribute('transform',`translate(${v.x} ${v.y}) scale(${v.k})`);paint?.(v);
+ if(at){const p=place();
+  if(calm.matches)Object.assign(t,{x:p.x,y:p.y,s:open,vx:0,vy:0,vs:0});
+  else{if(t.s<.03&&open)Object.assign(t,{x:p.x,y:p.y,vx:0,vy:0});
+   for(let i=0;i<4;i++){spring(t,'x','vx',p.x,dt/4,300,30);spring(t,'y','vy',p.y,dt/4,300,30);spring(t,'s','vs',open,dt/4,open?330:480,open?25:42)}}
+  if(Math.abs(t.s-open)+Math.abs(t.vs)>.004||Math.abs(t.x-p.x)+Math.abs(t.y-p.y)>.2)busy=true;else{t.s=open;t.x=p.x;t.y=p.y}
+  const s=Math.max(0,t.s);tip.style.visibility=s>.01?'visible':'hidden';tip.style.opacity=Math.min(1,s*1.8);
+  tip.style.transformOrigin=`${p.ax-t.x}px ${p.ay-t.y}px`;tip.style.transform=`translate(${t.x}px,${t.y}px) scale(${s})`}
+ if(busy)wake()};
+const wake=()=>{if(!raf){if(performance.now()-last>60)last=performance.now()-16;raf=requestAnimationFrame(frame)}};
+
+const detail=id=>{const c=by[id],f=c.f[0];
+ $('body').innerHTML=`<h2>${c.msg}</h2><p>${c.by} on ${c.b}<br>${c.at}, ${c.id}</p><ul>${c.f.map(x=>`<li><span>${x[0]}</span><span class="a">+${x[1]}</span><span class="d">−${x[2]}</span></li>`).join('')}</ul><p>${f[0]} (sample code)</p><pre><span>  fn step(&amp;mut self, dt: f32) {</span><span class="d">-     self.size = 1.0;</span><span class="a">+     let pull = self.goal - self.size;</span><span class="a">+     self.speed += pull * 330.0 * dt;</span><span class="a">+     self.size += self.speed * dt;</span><span>  }</span></pre>`;
+ $('more').classList.add('open');hide(0)};
+const shut=()=>$('more').classList.remove('open');
+let sayT;const say=m=>{$('say').textContent=m;$('say').classList.add('open');clearTimeout(sayT);sayT=setTimeout(()=>$('say').classList.remove('open'),2600)};
+
+const tree=$('tree');
+tree.addEventListener('pointermove',e=>{
+ if(down){const dx=e.clientX-down.x,dy=e.clientY-down.y;if(!drag&&Math.hypot(dx,dy)>5){drag=down;tree.setPointerCapture(e.pointerId);tree.classList.add('drag');hide(0)}
+  if(drag){goal.x=drag.gx+dx;goal.y=drag.gy+dy;wake()}return}
+ const c=e.target.closest('.node'),l=e.target.closest('[data-line]');
+ mouse=e.pointerType==='touch'?null:{x:e.clientX,y:e.clientY};onNode=!!c;wake();
+ if(c)showC(c.dataset.id);else if(l)showB(l.dataset.line,world(e));else if(open&&key)hide()});
+tree.addEventListener('pointerleave',()=>{mouse=null;onNode=false;if(!drag)hide()});
+tree.addEventListener('pointerdown',e=>{if(e.button)return;goal.x=v.x;goal.y=v.y;goal.k=v.k;down={x:e.clientX,y:e.clientY,gx:v.x,gy:v.y,on:e.target}});
+const up=()=>{if(down&&!drag){const c=down.on.closest?.('.node'),l=down.on.closest?.('[data-line]');if(c)detail(c.dataset.id);else if(!l)shut()}down=drag=null;tree.classList.remove('drag')};
+addEventListener('pointerup',up);addEventListener('pointercancel',()=>{down=drag=null;tree.classList.remove('drag')});
+tree.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0014),e.clientX,e.clientY)},{passive:false});
+tree.addEventListener('focusin',e=>{const c=e.target.closest('.node');if(c&&c.matches(':focus-visible')){const o=by[c.dataset.id];centre(o.x,o.y);showC(o.id)}});
+tree.addEventListener('focusout',()=>hide());
+tree.addEventListener('keydown',e=>{const c=e.target.closest('.node');if(c&&(e.key==='Enter'||e.key===' ')){e.preventDefault();detail(c.dataset.id);$('shut').focus()}});
+addEventListener('keydown',e=>{if(e.key==='Escape')shut()});
+$('side').addEventListener('click',e=>{const b=e.target.closest('[data-go]')?.dataset.go;if(!b)return;const cs=C.filter(c=>c.b===b),x=(cs[0].x+cs.at(-1).x)/2;goal.k=Math.max(goal.k,.9);centre(x,cs[0].y);showB(b,{x:x+S/4,y:cs[0].y})});
+$('in').onclick=()=>zoom(1.3,...mid());$('out').onclick=()=>zoom(1/1.3,...mid());$('fit').onclick=fit;$('shut').onclick=shut;
+$('push').onclick=()=>say('Mockup only: this would push your 2 commits to GitHub.');
+let was=mid();addEventListener('resize',()=>{const m=mid();goal.x+=m[0]-was[0];goal.y+=m[1]-was[1];was=m;wake()});
+
+goal.k=Math.max(.8,Math.min(1.1,(innerHeight-150)/(4*R+140)));
+goal.x=innerWidth-170-15*S*goal.k;goal.y=innerHeight/2+10;Object.assign(v,goal);
+glassAll();showC(wide()?'8f19d62':'0a1d678');
+}
+</script>
+</body>
+</html>
