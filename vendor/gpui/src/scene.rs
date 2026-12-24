@@ -190,7 +190,11 @@ impl Scene {
                 continue;
             };
             let primitive = primitive.clone();
-            if primitive.kind() == PrimitiveKind::NativeView {
+            // gitnewton: glass splits a layer too, or it would cover what is painted later.
+            if matches!(
+                primitive.kind(),
+                PrimitiveKind::NativeView | PrimitiveKind::Glass
+            ) {
                 self.insert_layer_part(std::mem::take(&mut part));
                 self.insert_layer_part(vec![primitive]);
             } else {
@@ -239,7 +243,8 @@ impl Scene {
             layer.bounds = layer.bounds.join(&clipped_bounds);
             layer.max_kind = layer.max_kind.max(kind);
             layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
-            layer.has_native_view |= kind == PrimitiveKind::NativeView;
+            layer.has_native_view |=
+                matches!(kind, PrimitiveKind::NativeView | PrimitiveKind::Glass);
             let index = self.paint_operations.len();
             match layer.primitives.last_mut() {
                 Some(range) if range.end == index => range.end += 1,
@@ -818,7 +823,8 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.glass_iter.next();
                 while self
                     .glass_iter
-                    .next_if(|glass| (glass.order, batch_kind) < max_order_and_kind)
+                    // Only glass of the same order is sure not to overlap.
+                    .next_if(|glass| Some(glass.order) == first.0)
                     .is_some()
                 {
                     glass_end += 1;
