@@ -9,22 +9,24 @@ use gpui_renderer_d3d11::{GlassDrawer, GlassFrame};
 use windows::Win32::Graphics::{
     Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
     Direct3D11::*,
-    Dxgi::Common::{
-        DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16_FLOAT,
-        DXGI_FORMAT_R16G16B16A16_FLOAT,
-    },
+    Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT},
 };
 
 use crate::gpu::{self, Blend, List, Pipeline, Texture, Timer};
 use crate::{PanelStyle, TreeLight, TreeShape, TreeView};
 
-/// Radius of a branch's tube and of a commit's disc, in tree units.
-const TUBE_RADIUS: f32 = 8.5;
-const DISC_RADIUS: f32 = 28.0;
+// The sizes of the tree's lines and points, in tree units.
+/// Width of a branch's line.
+const LINE_WIDTH: f32 = 4.0;
+/// Width of the line of the branch that is pointed at.
+const LINE_WIDTH_LIT: f32 = 6.0;
+/// Radius of a commit's point, to the middle of its ring.
+const POINT_RADIUS: f32 = 16.0;
+/// Width of the ring around a point.
+const POINT_RING: f32 = 4.0;
+
 /// The dotted ground repeats after this many tree units.
 const GROUND_REPEAT: f64 = 26.0;
-/// The distance texture has one pixel for this many window pixels in each direction.
-const DISTANCE_SHRINK: u32 = 2;
 /// Unused pixels between two copies in the backdrop texture.
 const CELL_GAP: u32 = 4;
 
@@ -95,12 +97,8 @@ struct PanelInstance {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct LightConstants {
-    entry: [f32; 2],
-    front: f32,
-    strength: f32,
+    color: [f32; 3],
     lit: f32,
-    pulse: f32,
-    pad: [f32; 2],
 }
 
 #[repr(C)]
@@ -114,16 +112,19 @@ struct TreePass {
     dim: f32,
     pad: [f32; 2],
     lights: [LightConstants; 2],
+    line_width: f32,
+    line_width_lit: f32,
+    point_radius: f32,
+    point_ring: f32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct TubeInstance {
+struct LineInstance {
     from: [f32; 2],
     to: [f32; 2],
-    radius: f32,
-    group: u32,
     lights: [f32; 2],
+    pad: [f32; 2],
 }
 
 #[repr(C)]
@@ -132,15 +133,14 @@ struct DiscInstance {
     center: [f32; 2],
     up: f32,
     lit: f32,
-    strength: f32,
-    front: f32,
-    entry: [f32; 2],
+    color: [f32; 3],
+    pad: f32,
 }
 
 /// The visible part of the tree, ready to draw.
 pub(crate) struct TreeItem {
     pass: TreePass,
-    tubes: Vec<TubeInstance>,
+    lines: Vec<LineInstance>,
     discs: Vec<DiscInstance>,
 }
 
@@ -169,8 +169,8 @@ impl TreeItem {
             ]
         };
 
-        // Shadows reach furthest: 13 beyond the shape, 10 further down.
-        let margin = DISC_RADIUS + 30.0;
+        // The halo of a point reaches furthest.
+        let margin = POINT_RADIUS * 1.7 + POINT_RING;
         let low = local([
             ((origin[0] as f64 - view.x) / view.zoom) as f32,
             ((origin[1] as f64 - view.y) / view.zoom) as f32,
@@ -188,23 +188,27 @@ impl TreeItem {
             light.branches.iter().map(lit).fold(0.0, f32::max)
         };
 
-        let mut tubes: Vec<TubeInstance> = shape
-            .tubes
+        let color_of = |branch: u32| {
+            let color = shape.colors.get(branch as usize);
+            color.copied().unwrap_or([1.0; 3])
+        };
+
+        let lines: Vec<LineInstance> = shape
+            .lines
             .iter()
-            .filter_map(|tube| {
-                let (from, to) = (local(tube.from), local(tube.to));
-                visible(from, to).then(|| TubeInstance {
+            .filter_map(|line| {
+                let (from, to) = (local(line.from), local(line.to));
+                visible(from, to).then(|| LineInstance {
                     from,
                     to,
-                    radius: TUBE_RADIUS,
-                    group: tube.group as u32,
                     lights: light.branches.map(|l| {
-                        if l.branch == Some(tube.branch) {
+                        if l.branch == Some(line.branch) {
                             1.0
                         } else {
                             0.0
                         }
                     }),
+                    pad: [0.0; 2],
                 })
             })
             .collect();
@@ -215,23 +219,13 @@ impl TreeItem {
             if !visible(center, center) {
                 continue;
             }
-            // Discs take part in the distances only for their shadow.
-            tubes.push(TubeInstance {
-                from: center,
-                to: center,
-                radius: DISC_RADIUS,
-                group: 3,
-                lights: [0.0; 2],
-            });
-            let own = light.discs.iter().find(|l| l.disc == index).copied();
-            let own = own.unwrap_or_default();
+            let own = light.discs.iter().find(|l| l.disc == index);
             discs.push(DiscInstance {
                 center,
-                up: own.up,
+                up: own.map_or(0.0, |own| own.up),
                 lit: lit_of(disc.branch),
-                strength: own.strength,
-                front: own.front,
-                entry: own.entry,
+                color: color_of(disc.branch),
+                pad: 0.0,
             });
         }
 
@@ -248,15 +242,15 @@ impl TreeItem {
             dim: light.dim,
             pad: [0.0; 2],
             lights: light.branches.map(|l| LightConstants {
-                entry: local(l.entry),
-                front: l.front,
-                strength: l.strength,
+                color: l.branch.map_or([1.0; 3], color_of),
                 lit: l.lit,
-                pulse: l.pulse,
-                pad: [0.0; 2],
             }),
+            line_width: LINE_WIDTH,
+            line_width_lit: LINE_WIDTH_LIT,
+            point_radius: POINT_RADIUS,
+            point_ring: POINT_RING,
         };
-        Self { pass, tubes, discs }
+        Self { pass, lines, discs }
     }
 }
 
@@ -284,14 +278,14 @@ struct Drawer {
     /// The same, blurred: once sideways, then also up and down.
     blurred: [Option<Texture>; 2],
 
-    tube: Pipeline,
+    line: Pipeline,
     tree: Pipeline,
     disc: Pipeline,
     tree_pass: Option<ID3D11Buffer>,
-    tubes: List<TubeInstance>,
+    lines: List<LineInstance>,
     discs: List<DiscInstance>,
+    /// From every pixel to the nearest line.
     distances: Option<Texture>,
-    light_distances: Option<Texture>,
 
     timer: Timer,
     quality: Quality,
@@ -319,9 +313,9 @@ impl Drawer {
             panels: List::new(device, 8)?,
             backdrop: None,
             blurred: [None, None],
-            tube: pipeline(
-                shader!("tube_vertex"),
-                shader!("tube_fragment"),
+            line: pipeline(
+                shader!("line_vertex"),
+                shader!("line_fragment"),
                 Blend::Smallest,
             )?,
             tree: pipeline(
@@ -335,10 +329,9 @@ impl Drawer {
                 Blend::Over,
             )?,
             tree_pass: Some(gpu::constants::<TreePass>(device)?),
-            tubes: List::new(device, 256)?,
+            lines: List::new(device, 256)?,
             discs: List::new(device, 64)?,
             distances: None,
-            light_distances: None,
             timer: Timer::new(device)?,
             quality: Quality::default(),
         })
@@ -461,7 +454,7 @@ impl Drawer {
             (sideways, finished, [0.0, 1.0]),
         ] {
             gpu::write(context, constants, &[PanelPass { direction, ..pass }])?;
-            set_target(context, &[to]);
+            set_target(context, to);
             unsafe { context.PSSetShaderResources(5, Some(std::slice::from_ref(&from.resource))) };
             self.blur.draw(context, instances.len());
             unsafe { context.PSSetShaderResources(5, Some(&[None])) };
@@ -483,52 +476,39 @@ impl Drawer {
             target_size: [frame.viewport.Width, frame.viewport.Height],
             ..item.pass
         };
-        let [width, height] = pass
-            .size
-            .map(|size| (size.ceil() as u32).div_ceil(DISTANCE_SHRINK));
+        let [width, height] = pass.size.map(|size| size.ceil() as u32);
         if width == 0 || height == 0 {
             return Ok(());
         }
         let device = frame.device;
-        let distances = &mut self.distances;
-        exactly(
-            distances,
-            device,
-            DXGI_FORMAT_R16G16B16A16_FLOAT,
-            width,
-            height,
-        )?;
-        let lights = &mut self.light_distances;
-        exactly(lights, device, DXGI_FORMAT_R16G16_FLOAT, width, height)?;
-        let (Some(distances), Some(lights)) = (distances, lights) else {
-            unreachable!("just created")
-        };
+        let format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        exactly(&mut self.distances, device, format, width, height)?;
+        let distances = self.distances.as_ref().expect("just created");
 
         let constants = self.tree_pass.as_ref().expect("created with the drawer");
         gpu::write(context, constants, &[pass])?;
-        self.tubes.write(device, context, &item.tubes)?;
+        self.lines.write(device, context, &item.lines)?;
         self.discs.write(device, context, &item.discs)?;
 
-        set_target(context, &[distances, lights]);
+        set_target(context, distances);
         unsafe {
-            for texture in [&*distances, &*lights] {
-                if let Some(target) = &texture.target {
-                    context.ClearRenderTargetView(target, &[999.0; 4]);
-                }
+            if let Some(target) = &distances.target {
+                context.ClearRenderTargetView(target, &[999.0; 4]);
             }
             context.OMSetDepthStencilState(&self.depth_ignored, 0);
             context.VSSetConstantBuffers(3, Some(std::slice::from_ref(&self.tree_pass)));
             context.PSSetConstantBuffers(3, Some(std::slice::from_ref(&self.tree_pass)));
-            context.VSSetShaderResources(4, Some(std::slice::from_ref(&self.tubes.view)));
-            context.PSSetShaderResources(4, Some(std::slice::from_ref(&self.tubes.view)));
+            context.VSSetShaderResources(4, Some(std::slice::from_ref(&self.lines.view)));
+            context.PSSetShaderResources(4, Some(std::slice::from_ref(&self.lines.view)));
         }
-        if !item.tubes.is_empty() {
-            self.tube.draw(context, item.tubes.len());
+        if !item.lines.is_empty() {
+            self.line.draw(context, item.lines.len());
         }
 
-        let textures = [distances.resource.clone(), lights.resource.clone()];
         self.set_frame_target(frame);
-        unsafe { context.PSSetShaderResources(5, Some(&textures)) };
+        unsafe {
+            context.PSSetShaderResources(5, Some(std::slice::from_ref(&distances.resource)));
+        }
         self.tree.draw(context, 1);
         if !item.discs.is_empty() {
             unsafe {
@@ -537,7 +517,7 @@ impl Drawer {
             }
             self.disc.draw(context, item.discs.len());
         }
-        unsafe { context.PSSetShaderResources(5, Some(&[None, None])) };
+        unsafe { context.PSSetShaderResources(5, Some(&[None])) };
         Ok(())
     }
 
@@ -561,7 +541,6 @@ impl Drawer {
             + bytes(&self.blurred[0], 4)
             + bytes(&self.blurred[1], 4)
             + bytes(&self.distances, 8)
-            + bytes(&self.light_distances, 4)
     }
 }
 
@@ -632,16 +611,15 @@ impl Quality {
     }
 }
 
-fn set_target(context: &ID3D11DeviceContext, textures: &[&Texture]) {
-    let targets: Vec<_> = textures.iter().map(|t| t.target.clone()).collect();
+fn set_target(context: &ID3D11DeviceContext, texture: &Texture) {
     let viewport = D3D11_VIEWPORT {
-        Width: textures[0].width as f32,
-        Height: textures[0].height as f32,
+        Width: texture.width as f32,
+        Height: texture.height as f32,
         MaxDepth: 1.0,
         ..Default::default()
     };
     unsafe {
-        context.OMSetRenderTargets(Some(&targets), None);
+        context.OMSetRenderTargets(Some(std::slice::from_ref(&texture.target)), None);
         context.RSSetViewports(Some(&[viewport]));
     }
 }
@@ -686,17 +664,17 @@ fn at_least<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BranchLight, Disc, Tube};
+    use crate::{BranchLight, Disc, Line};
     use gpui::{point, px, size};
 
     fn long_shape() -> TreeShape {
         TreeShape {
-            tubes: (0..5_000)
-                .map(|i| Tube {
+            colors: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            lines: (0..5_000)
+                .map(|i| Line {
                     from: [i as f32 * 104.0, 0.0],
                     to: [(i + 1) as f32 * 104.0, 0.0],
                     branch: 0,
-                    group: 0,
                 })
                 .collect(),
             discs: (0..=5_000)
@@ -728,7 +706,7 @@ mod tests {
             "{}",
             item.discs.len()
         );
-        assert!(item.tubes.len() < 30);
+        assert!(item.lines.len() < 15);
     }
 
     #[test]
@@ -753,13 +731,12 @@ mod tests {
             size: size(px(400.0), px(300.0)),
         };
         let mut shape = long_shape();
-        shape.tubes.truncate(2);
-        shape.tubes[1].branch = 1;
+        shape.lines.truncate(2);
+        shape.lines[1].branch = 1;
         let mut light = TreeLight::default();
         light.branches[0] = BranchLight {
             branch: Some(1),
             lit: 1.0,
-            ..Default::default()
         };
         let view = TreeView {
             x: 0.0,
@@ -767,8 +744,9 @@ mod tests {
             zoom: 1.0,
         };
         let item = TreeItem::new(bounds, 1.0, &shape, view, &light);
-        assert_eq!(item.tubes[0].lights, [0.0, 0.0]);
-        assert_eq!(item.tubes[1].lights, [1.0, 0.0]);
+        assert_eq!(item.lines[0].lights, [0.0, 0.0]);
+        assert_eq!(item.lines[1].lights, [1.0, 0.0]);
+        assert_eq!(item.pass.lights[0].color, [0.0, 1.0, 0.0]);
     }
 
     #[test]

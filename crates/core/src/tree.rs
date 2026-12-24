@@ -60,9 +60,6 @@ pub struct Tree {
     /// Oldest first; columns never decrease.
     pub commits: Vec<Commit>,
     pub pieces: Vec<Piece>,
-    /// Per branch, one of three groups. Lines that touch are in different groups, so a
-    /// renderer can round the corner between them.
-    pub groups: Vec<u8>,
 }
 
 impl Tree {
@@ -70,29 +67,22 @@ impl Tree {
         let mut tree = Self {
             branches,
             commits,
-            ..Self::default()
+            pieces: Vec::new(),
         };
-        let mut touching = vec![Vec::new(); tree.branches.len()];
         for index in 0..tree.commits.len() {
             let commit = &tree.commits[index];
             let to = tree.position(index);
             for (nth, &parent) in commit.parents.iter().enumerate() {
                 let from = tree.position(parent);
-                let parent_branch = tree.commits[parent].branch;
                 // A merge line belongs to the branch that was merged.
                 let branch = if nth == 0 {
                     commit.branch
                 } else {
-                    parent_branch
+                    tree.commits[parent].branch
                 };
-                if commit.branch != parent_branch {
-                    touching[commit.branch].push(parent_branch);
-                    touching[parent_branch].push(commit.branch);
-                }
                 push_line(&mut tree.pieces, from, to, nth > 0, branch as u32);
             }
         }
-        tree.groups = group(&touching);
         tree
     }
 
@@ -177,21 +167,6 @@ fn curve(a: Point, control: Point, b: Point, t: f32) -> Point {
     [0, 1].map(|axis| u * u * a[axis] + 2.0 * u * t * control[axis] + t * t * b[axis])
 }
 
-fn group(touching: &[Vec<usize>]) -> Vec<u8> {
-    let mut groups: Vec<u8> = Vec::with_capacity(touching.len());
-    for neighbours in touching {
-        let mut used = [false; 3];
-        for &neighbour in neighbours {
-            if let Some(&group) = groups.get(neighbour) {
-                used[group as usize] = true;
-            }
-        }
-        // With all three taken, one corner stays unrounded.
-        groups.push(used.iter().position(|used| !used).unwrap_or(2) as u8);
-    }
-    groups
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,22 +206,13 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_unbroken_and_touching_lines_are_grouped_apart() {
+    fn lines_are_unbroken() {
         for tree in [sample::mockup(), sample::generated(500)] {
             for pair in tree.pieces.windows(2) {
                 let continues = pair[0].to == pair[1].from;
                 let at_commit =
                     (0..tree.commits.len()).any(|commit| tree.position(commit) == pair[1].from);
                 assert!(continues || at_commit);
-            }
-        }
-        let tree = sample::mockup();
-        for commit in &tree.commits {
-            for &parent in &commit.parents {
-                let parent = tree.commits[parent].branch;
-                assert!(
-                    parent == commit.branch || tree.groups[parent] != tree.groups[commit.branch]
-                );
             }
         }
     }

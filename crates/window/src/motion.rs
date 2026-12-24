@@ -18,14 +18,11 @@ pub const BAR_HEIGHT: f64 = 56.0;
 
 const MIN_ZOOM: f64 = 0.35;
 const MAX_ZOOM: f64 = 2.0;
-const DISC_HIT: f64 = 27.5;
-const LINE_HIT: f64 = 15.0;
+/// Points and lines react a little beyond what is drawn, so they are easy to hit.
+const DISC_HIT: f64 = 22.0;
+const LINE_HIT: f64 = 13.0;
 /// How long the box waits before it closes, so crossing a gap doesn't make it flicker.
 const HIDE_DELAY: f32 = 0.13;
-const LIGHT_SPREADS: f32 = 0.4;
-const LIGHT_FADES: f32 = 0.25;
-/// Light that has run its course reaches everywhere.
-const EVERYWHERE: f32 = 1e9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -95,19 +92,6 @@ pub enum Click {
     Nothing,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct BranchGlow {
-    light: BranchLight,
-    /// 0 to 1: how far the light is through its run.
-    run: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct DiscGlow {
-    light: DiscLight,
-    run: f32,
-}
-
 pub struct Motion {
     pub tree: Arc<Tree>,
     /// Windows' reduced-motion setting.
@@ -134,8 +118,9 @@ pub struct Motion {
     text: f32,
 
     dim: f32,
-    branches: [BranchGlow; 2],
-    discs: Vec<DiscGlow>,
+    /// The branch pointed at, and the one before it while it fades.
+    branches: [BranchLight; 2],
+    discs: Vec<DiscLight>,
 }
 
 impl Motion {
@@ -360,20 +345,16 @@ impl Motion {
         if let Some(name) = self.names.iter().find(within) {
             return Some(Target::Branch(name.branch));
         }
-        let (branch, _, away) = self.nearest_piece(at, None)?;
-        (away <= LINE_HIT).then_some(Target::Branch(branch))
+        self.nearest_branch(at).map(Target::Branch)
     }
 
-    /// The branch line nearest to a position, the nearest point on it and the distance.
-    fn nearest_piece(&self, at: [f64; 2], only: Option<usize>) -> Option<(usize, [f64; 2], f64)> {
-        let mut best: Option<(usize, [f64; 2], f64)> = None;
+    /// The branch whose line is nearest to a position, if it is near enough to point at.
+    fn nearest_branch(&self, at: [f64; 2]) -> Option<usize> {
+        let mut nearest = None;
+        let mut limit = LINE_HIT;
         for piece in &self.tree.pieces {
-            if only.is_some_and(|branch| branch != piece.branch as usize) {
-                continue;
-            }
             let (a, b) = (piece.from.map(f64::from), piece.to.map(f64::from));
             // Lines run to the right, which rules most of them out at once.
-            let limit = best.map_or(f64::MAX, |(_, _, away)| away);
             if a[0] - at[0] > limit || at[0] - b[0] > limit {
                 continue;
             }
@@ -384,10 +365,11 @@ impl Motion {
             let point = [a[0] + along[0] * t, a[1] + along[1] * t];
             let away = (at[0] - point[0]).hypot(at[1] - point[1]);
             if away < limit {
-                best = Some((piece.branch as usize, point, away));
+                limit = away;
+                nearest = Some(piece.branch as usize);
             }
         }
-        best
+        nearest
     }
 
     fn point_at(&mut self, at: [f64; 2]) {
@@ -405,12 +387,12 @@ impl Motion {
         self.anchor = Some(match target {
             Target::Commit(commit) => {
                 let [x, y] = self.position(commit);
-                Anchor { x, y, radius: 32.0 }
+                Anchor { x, y, radius: 22.0 }
             }
             Target::Branch(_) => Anchor {
                 x: at[0],
                 y: at[1],
-                radius: 16.0,
+                radius: 10.0,
             },
         });
         if self.target == Some(target) {
@@ -422,8 +404,15 @@ impl Motion {
             self.text = 0.0;
         }
         match target {
-            Target::Branch(branch) => self.light_branch(branch, at),
-            Target::Commit(commit) => self.light_disc(commit, at),
+            Target::Branch(branch) => self.light_branch(branch),
+            Target::Commit(commit) => {
+                if !self.discs.iter().any(|light| light.disc == commit) {
+                    self.discs.push(DiscLight {
+                        disc: commit,
+                        up: 0.0,
+                    });
+                }
+            }
         }
     }
 
@@ -433,62 +422,20 @@ impl Motion {
         }
     }
 
-    fn light_branch(&mut self, branch: usize, at: [f64; 2]) {
+    fn light_branch(&mut self, branch: usize) {
         let id = Some(branch as u32);
-        if self.branches[1].light.branch == id {
+        if self.branches[1].branch == id {
+            // Still fading: carry on from there.
             self.branches.swap(0, 1);
-        }
-        if self.branches[0].light.branch == id {
-            // Still fading: carry on from here.
-            if self.branches[0].light.strength > 0.0 {
-                return;
+        } else if self.branches[0].branch != id {
+            if self.branches[0].branch.is_some() {
+                self.branches[1] = self.branches[0];
             }
-        } else if self.branches[0].light.branch.is_some() {
-            self.branches[1] = self.branches[0];
-        }
-        let entry = self
-            .nearest_piece(at, Some(branch))
-            .map_or(at, |(_, point, _)| point);
-        let lit = if self.branches[0].light.branch == id {
-            self.branches[0].light.lit
-        } else {
-            0.0
-        };
-        self.branches[0] = BranchGlow {
-            light: BranchLight {
+            self.branches[0] = BranchLight {
                 branch: id,
-                lit,
-                entry: entry.map(|value| value as f32),
-                ..Default::default()
-            },
-            run: 0.0,
-        };
-    }
-
-    fn light_disc(&mut self, commit: usize, at: [f64; 2]) {
-        if let Some(glow) = self.discs.iter_mut().find(|glow| glow.light.disc == commit) {
-            if glow.light.strength <= 0.0 {
-                glow.run = 0.0;
-            }
-            return;
+                lit: 0.0,
+            };
         }
-        let center = self.position(commit);
-        let way = [at[0] - center[0], at[1] - center[1]];
-        let length = way[0].hypot(way[1]);
-        // From the upper left, like the lamp, when the pointer is on the center.
-        let entry = if length > 1.0 {
-            [(way[0] / length) as f32, (way[1] / length) as f32]
-        } else {
-            [-0.503, -0.864]
-        };
-        self.discs.push(DiscGlow {
-            light: DiscLight {
-                disc: commit,
-                entry,
-                ..Default::default()
-            },
-            run: 0.0,
-        });
     }
 
     // ---- time
@@ -576,36 +523,18 @@ impl Motion {
         let calm = self.calm;
         let mut busy = ease(&mut self.dim, on_branch.is_some(), dt, calm);
 
-        for glow in &mut self.branches {
-            let on = glow.light.branch.is_some() && glow.light.branch == on_branch;
-            busy |= ease(&mut glow.light.lit, on, dt, calm);
-            busy |= run_light(&mut glow.run, &mut glow.light.strength, on, dt, calm);
-            let eased = 1.0 - (1.0 - glow.run).powf(1.4);
-            // To the further side of the window, with room for a branch's curves and the
-            // soft front of the light.
-            let [width, _] = self.size.unwrap_or([1.0, 1.0]);
-            let entry = glow.light.entry[0] as f64 * self.view.zoom + self.view.x;
-            let side = (entry - LEFT).max(width - entry).clamp(0.0, width);
-            let reach = (side / self.view.zoom) as f32 + 2.0 * ROW + 70.0;
-            glow.light.front = if glow.run >= 1.0 {
-                EVERYWHERE
-            } else {
-                eased * reach
-            };
-            glow.light.pulse = (1.0 - glow.run) * glow.light.strength;
-            if !on && glow.light.strength <= 0.0 && glow.light.lit <= 0.0 {
-                glow.light.branch = None;
+        for light in &mut self.branches {
+            let on = light.branch.is_some() && light.branch == on_branch;
+            busy |= ease(&mut light.lit, on, dt, calm);
+            if !on && light.lit <= 0.0 {
+                light.branch = None;
             }
         }
-        for glow in &mut self.discs {
-            let on = Some(glow.light.disc) == on_commit;
-            busy |= ease(&mut glow.light.up, on, dt, calm);
-            busy |= run_light(&mut glow.run, &mut glow.light.strength, on, dt, calm);
-            glow.light.front = 1.0 - (1.0 - glow.run).powi(2);
+        for light in &mut self.discs {
+            busy |= ease(&mut light.up, Some(light.disc) == on_commit, dt, calm);
         }
-        self.discs.retain(|glow| {
-            Some(glow.light.disc) == on_commit || glow.light.up > 0.0 || glow.light.strength > 0.0
-        });
+        self.discs
+            .retain(|light| Some(light.disc) == on_commit || light.up > 0.0);
         busy
     }
 
@@ -728,8 +657,8 @@ impl Motion {
     pub fn light(&self) -> TreeLight {
         TreeLight {
             dim: self.dim,
-            branches: self.branches.map(|glow| glow.light),
-            discs: self.discs.iter().map(|glow| glow.light).collect(),
+            branches: self.branches,
+            discs: self.discs.clone(),
         }
     }
 
@@ -738,8 +667,8 @@ impl Motion {
         let lit = self
             .branches
             .iter()
-            .filter(|glow| glow.light.branch == Some(branch as u32))
-            .map(|glow| glow.light.lit)
+            .filter(|light| light.branch == Some(branch as u32))
+            .map(|light| light.lit)
             .fold(0.0, f32::max);
         1.0 - 0.7 * self.dim * (1.0 - lit)
     }
@@ -755,22 +684,6 @@ fn ease(value: &mut f32, on: bool, dt: f32, calm: bool) -> bool {
         *value = goal;
     }
     true
-}
-
-/// Lets light run while `on` and fade otherwise. With reduced motion it only fades.
-fn run_light(run: &mut f32, strength: &mut f32, on: bool, dt: f32, calm: bool) -> bool {
-    let before = (*run, *strength);
-    if calm {
-        *run = 1.0;
-        let change = dt / LIGHT_FADES;
-        *strength = (*strength + if on { change } else { -change }).clamp(0.0, 1.0);
-    } else if on {
-        *run = (*run + dt / LIGHT_SPREADS).min(1.0);
-        *strength = (*strength + dt / 0.08).min(1.0);
-    } else {
-        *strength = (*strength - dt / LIGHT_FADES).max(0.0);
-    }
-    before != (*run, *strength)
 }
 
 #[cfg(test)]
@@ -1001,46 +914,31 @@ mod tests {
     }
 
     #[test]
-    fn light_spreads_holds_still_and_fades() {
+    fn a_branch_lights_up_and_hands_over_to_the_next() {
         let mut motion = motion();
         let main = [7.5 * COLUMN as f64, 0.0];
         assert_eq!(motion.hit(main), Some(Target::Branch(0)));
         motion.show(Target::Branch(0), main);
-        (0..12).for_each(|_| {
-            motion.tick(FRAME);
-        });
-        let half = motion.light().branches[0];
-        assert!(half.front > 0.0 && half.front < EVERYWHERE && half.pulse > 0.0);
-        (0..14).for_each(|_| {
-            motion.tick(FRAME);
-        });
-        let full = motion.light().branches[0];
-        assert_eq!(
-            (full.front, full.strength, full.pulse),
-            (EVERYWHERE, 1.0, 0.0)
-        );
         settle(&mut motion);
-        assert!(
-            !motion.tick(FRAME),
-            "nothing is redrawn once the light has settled"
-        );
+        assert_eq!(motion.light().branches[0].lit, 1.0);
+        assert!(!motion.tick(FRAME), "nothing is redrawn once it is lit");
 
-        motion.target = None;
-        (0..16).for_each(|_| {
-            motion.tick(FRAME);
-        });
-        assert_eq!(motion.light().branches[0].strength, 0.0);
+        motion.show(Target::Branch(5), main);
+        motion.tick(FRAME);
+        let [new, old] = motion.light().branches;
+        assert_eq!((new.branch, old.branch), (Some(5), Some(0)));
+        assert!(new.lit > 0.0 && old.lit < 1.0 && old.lit > 0.5);
+        settle(&mut motion);
+        assert_eq!(motion.light().branches[1].branch, None);
     }
 
     #[test]
-    fn with_reduced_motion_light_fades_in_place() {
+    fn with_reduced_motion_everything_appears_at_once() {
         let mut motion = motion();
         motion.calm = true;
         motion.show(Target::Branch(0), [780.0, 0.0]);
         motion.tick(FRAME);
-        let light = motion.light().branches[0];
-        assert_eq!((light.front, light.pulse), (EVERYWHERE, 0.0));
-        assert!(light.strength > 0.0 && light.strength < 1.0);
+        assert_eq!(motion.light().branches[0].lit, 1.0);
         assert_eq!(motion.tip().unwrap().scale, 1.0);
     }
 }

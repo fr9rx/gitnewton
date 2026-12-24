@@ -133,6 +133,19 @@ most visible in light themes and does not block the step.
 
 ## Branch tree
 
+**Changed by the owner after trying step 0:** branches and commits are flat and thinner, not
+glass. The sidebar, toolbar, menus and hover box stay glass. Where the text below says
+otherwise, this wins:
+
+- Branches are thin off-white lines. Commits are smaller points filled with their branch's
+  colour, with an off-white ring. This is the mockup's look without WebGL, but thinner. The
+  sizes are constants at the top of `crates/glass/src/drawer.rs`.
+- Pointing at a branch gives its line the branch's colour and a little more width, and dims the
+  others. Pointing at a commit makes it grow a little, with a soft halo.
+- The Newton effect needs glass, so it is gone from the tree. The last version with it is
+  commit `948ec16`.
+- The owner is still tuning the looks. Step 1 starts after they approve.
+
 The owner approved the design on 2026-12-24: the clickable mockup in `mockups/index.html` is
 how the branch view must look and move. Match it. Open it in Chrome or Edge. Where this text
 and the mockup differ on looks or motion, the mockup wins, except for the Newton effect below;

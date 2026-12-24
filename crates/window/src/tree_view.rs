@@ -1,9 +1,9 @@
-//! Paints the branch tree: the glass, then the names on top of it.
+//! Paints the branch tree: lines and points, then the names on top of them.
 
 use std::sync::Arc;
 
 use gitnewton_core::tree::Tree;
-use gitnewton_glass::{Disc, TreeLight, TreeShape, TreeView, Tube, paint_tree};
+use gitnewton_glass::{Disc, Line, TreeLight, TreeShape, TreeView, paint_tree};
 use gpui::{
     App, Bounds, FontWeight, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, font,
     point, px, rgb,
@@ -30,14 +30,21 @@ pub struct TreePicture {
 
 impl TreePicture {
     pub fn new(tree: &Tree) -> Self {
-        let tubes = tree
+        let lines = tree
             .pieces
             .iter()
-            .map(|piece| Tube {
+            .map(|piece| Line {
                 from: piece.from,
                 to: piece.to,
                 branch: piece.branch,
-                group: tree.groups[piece.branch as usize],
+            })
+            .collect();
+        let colors = tree
+            .branches
+            .iter()
+            .map(|branch| {
+                let color = rgb(branch.color);
+                [color.r, color.g, color.b]
             })
             .collect();
         let mut ends = vec![None; tree.branches.len()];
@@ -56,10 +63,10 @@ impl TreePicture {
             let Some((first, last)) = ends[index] else {
                 continue;
             };
-            let below = if branch.name_above { -42.0 } else { 58.0 };
+            let below = if branch.name_above { -31.0 } else { 45.0 };
             labels.push(Label {
                 text: branch.name.clone().into(),
-                at: [first[0] - 25.0, first[1] + below],
+                at: [first[0] - 17.0, first[1] + below],
                 branch: index,
                 color: Some(branch.color),
                 size: 23.0,
@@ -68,7 +75,7 @@ impl TreePicture {
             if branch.here {
                 labels.push(Label {
                     text: "You are here".into(),
-                    at: [last[0] + 40.0, last[1] + 6.0],
+                    at: [last[0] + 30.0, last[1] + 6.0],
                     branch: index,
                     color: None,
                     size: 16.0,
@@ -77,7 +84,11 @@ impl TreePicture {
             }
         }
         Self {
-            shape: TreeShape { tubes, discs },
+            shape: TreeShape {
+                lines,
+                discs,
+                colors,
+            },
             labels,
         }
     }

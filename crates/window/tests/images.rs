@@ -324,14 +324,15 @@ fn colorfulness(color: [f32; 3]) -> f32 {
     highest - lowest
 }
 
-fn most_colorful(line: &[[f32; 3]]) -> f32 {
-    line.iter().copied().map(colorfulness).fold(0.0, f32::max)
+/// Whether it is close to the colour of the main branch.
+fn is_green(color: [f32; 3]) -> bool {
+    color[1] > color[0] + 25.0 && color[1] > color[2] + 15.0
 }
 
-/// A line across the lower half of the main branch, from its middle outwards.
-fn across_main(stage: &Stage, picture: &Picture, column: f32, cx: &App) -> Vec<[f32; 3]> {
-    let x = column * 104.0;
-    picture.line(stage.place([x, 0.0], cx), stage.place([x, 11.0], cx))
+/// The colour in the middle of the main branch.
+fn on_main(stage: &Stage, picture: &Picture, column: f32, cx: &App) -> [f32; 3] {
+    let [x, y] = stage.place([column * 104.0, 0.0], cx);
+    picture.at(x, y)
 }
 
 fn rest(stage: &mut Stage, cx: &mut App) -> Result<()> {
@@ -342,14 +343,17 @@ fn rest(stage: &mut Stage, cx: &mut App) -> Result<()> {
         ground.iter().all(|part| *part < 110.0),
         "the ground is dark: {ground:?}"
     );
-    let color = most_colorful(&across_main(stage, &picture, 11.5, cx));
-    ensure!(color < 40.0, "glass has no colour at rest, but has {color}");
-    let [x, y] = stage.place([10.0 * 104.0, 0.0], cx);
-    let disc = picture.at(x, y);
+    let line = on_main(stage, &picture, 11.5, cx);
     ensure!(
-        disc[1] > 50.0,
-        "a commit is lighter than the ground: {disc:?}"
+        line[1] > 200.0 && colorfulness(line) < 20.0,
+        "a line is light grey at rest: {line:?}"
     );
+    let point = on_main(stage, &picture, 10.0, cx);
+    ensure!(
+        is_green(point),
+        "a point has its branch's colour: {point:?}"
+    );
+    picture.closeup("closeup_rest", stage.place([10.6 * 104.0, 20.0], cx))?;
 
     let again = stage.picture("rest", cx)?;
     ensure!(
@@ -365,86 +369,54 @@ fn rest(stage: &mut Stage, cx: &mut App) -> Result<()> {
 
 fn branch_light(stage: &mut Stage, cx: &mut App) -> Result<()> {
     stage.point(Some(Target::Branch(0)), cx)?;
-    stage.pass(5, cx)?;
-    let half = stage.picture("branch_half", cx)?;
-    let near = most_colorful(&across_main(stage, &half, 13.4, cx));
-    let far = most_colorful(&across_main(stage, &half, 8.6, cx));
-    ensure!(near > 90.0, "light has split near the pointer: {near}");
-    ensure!(far < 40.0, "light has not reached the far end yet: {far}");
-
     stage.pass(60, cx)?;
     let settled = stage.picture("branch_settled", cx)?;
     settled.closeup("closeup_branch", stage.place([12.0 * 104.0, 0.0], cx))?;
-    let line = across_main(stage, &settled, 12.4, cx);
-    // From the edge inwards: red, green, blue.
-    let peak = |part: usize| {
-        let others = |c: &[f32; 3]| (c[0] + c[1] + c[2] - c[part]) / 2.0;
-        let best = line
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| (a[part] - others(a)).total_cmp(&(b[part] - others(b))));
-        line.len() - best.unwrap().0
-    };
-    let (red, green, blue) = (peak(0), peak(1), peak(2));
+    let line = on_main(stage, &settled, 12.5, cx);
     ensure!(
-        red < green && green < blue,
-        "the order is {red}, {green}, {blue}"
+        is_green(line),
+        "the line takes its branch's colour: {line:?}"
     );
-    let middle = colorfulness(line[0]);
-    ensure!(
-        middle < 40.0,
-        "the middle of the glass stays clear: {middle}"
-    );
+    let [x, y] = stage.place([14.0 * 104.0, 112.0], cx);
+    let other = settled.at(x, y);
+    ensure!(other[1] < 140.0, "other branches step back: {other:?}");
 
     stage.point(None, cx)?;
     stage.pass(120, cx)?;
     let after = stage.picture("branch_after", cx)?;
-    let color = most_colorful(&across_main(stage, &after, 12.4, cx));
-    ensure!(color < 40.0, "the colours fade again, but {color} is left");
+    let line = on_main(stage, &after, 12.5, cx);
+    ensure!(
+        colorfulness(line) < 20.0,
+        "the colour fades again: {line:?}"
+    );
     Ok(())
 }
 
 fn commit_light(stage: &mut Stage, cx: &mut App) -> Result<()> {
+    let center = [10.0 * 104.0, 0.0];
+    // Just outside the point, between its lines.
+    let beside = [center[0] - 15.0, center[1] + 15.0];
+    let before = stage.picture("rest", cx)?;
+    let [x, y] = stage.place(beside, cx);
+    ensure!(!is_green(before.at(x, y)), "a point has no halo at rest");
+
     stage.point(Some(Target::Commit(START)), cx)?;
     stage.pass(8, cx)?;
     stage.picture("commit_half", cx)?;
     stage.pass(60, cx)?;
     let settled = stage.picture("commit_settled", cx)?;
-    let center = [10.0 * 104.0, 0.0];
     settled.closeup("closeup_commit", stage.place(center, cx))?;
-    let rim = settled.line(
-        stage.place([center[0], center[1] + 20.0], cx),
-        stage.place([center[0], center[1] + 34.0], cx),
-    );
-    ensure!(
-        most_colorful(&rim) > 90.0,
-        "the rim splits light: {}",
-        most_colorful(&rim)
-    );
-    let pane = settled.line(
-        stage.place([center[0] - 18.0, center[1] + 6.0], cx),
-        stage.place([center[0] + 18.0, center[1] + 6.0], cx),
-    );
-    ensure!(
-        most_colorful(&pane) < 40.0,
-        "the pane stays clear: {}",
-        most_colorful(&pane)
-    );
+    let halo = settled.at(x, y);
+    ensure!(is_green(halo), "it gets one when pointed at: {halo:?}");
     Ok(())
 }
 
 fn reduced_motion(stage: &mut Stage, cx: &mut App) -> Result<()> {
     stage.view.update(cx, |view, _| view.motion.calm = true);
     stage.point(Some(Target::Branch(0)), cx)?;
-    stage.pass(5, cx)?;
     let picture = stage.picture("reduced_motion", cx)?;
-    let near = most_colorful(&across_main(stage, &picture, 13.4, cx));
-    let far = most_colorful(&across_main(stage, &picture, 9.4, cx));
-    ensure!(
-        (near - far).abs() < 25.0,
-        "light fades in everywhere at once: {near}, {far}"
-    );
-    ensure!(near > 25.0, "light has started to show: {near}");
+    let line = on_main(stage, &picture, 12.5, cx);
+    ensure!(is_green(line), "the colour shows at once: {line:?}");
     Ok(())
 }
 

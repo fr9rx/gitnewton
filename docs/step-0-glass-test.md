@@ -1,5 +1,8 @@
 # Step 0: glass test
 
+> This describes the first version, up to commit `948ec16`. After trying it, the owner chose
+> flat, thinner branches and commits: see [the new look](classic-tree/rest.png).
+
 Measured on 2026-12-24 on the owner's PC (i3-1315U, Intel UHD, 1920x1080 at 60 Hz, 125%
 display scale), in a release build. Recommendation: go ahead with GPUI. No sign that the
 `rust-glass` fallback is needed.

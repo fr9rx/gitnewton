@@ -2,7 +2,7 @@
 //!
 //! Call [`install`] before opening a window. Then, while painting:
 //! - [`paint_panel`] draws a glass panel that blurs and bends what is behind it
-//! - [`paint_tree`] draws the branch tree: clear tubes and discs on a dotted ground
+//! - [`paint_tree`] draws the branch tree: flat lines and points on a dotted ground
 //!
 //! A panel shows what was painted before it, and is covered by what is painted after it.
 
@@ -70,12 +70,10 @@ pub fn paint_panel(window: &mut Window, bounds: Bounds<Pixels>, style: PanelStyl
 
 /// A straight piece of a branch, in tree units.
 #[derive(Clone, Copy, Debug)]
-pub struct Tube {
+pub struct Line {
     pub from: [f32; 2],
     pub to: [f32; 2],
     pub branch: u32,
-    /// 0 to 2. Corners are rounded only between tubes of different groups.
-    pub group: u8,
 }
 
 /// A commit, in tree units.
@@ -88,9 +86,11 @@ pub struct Disc {
 /// The parts of the tree that don't change from frame to frame.
 #[derive(Clone, Debug, Default)]
 pub struct TreeShape {
-    pub tubes: Vec<Tube>,
+    pub lines: Vec<Line>,
     /// Sorted from left to right.
     pub discs: Vec<Disc>,
+    /// Per branch: red, green and blue from 0 to 1.
+    pub colors: Vec<[f32; 3]>,
 }
 
 /// Where the tree is, relative to the window. Kept in `f64`, so that long histories
@@ -103,33 +103,20 @@ pub struct TreeView {
     pub zoom: f64,
 }
 
-/// Light in one branch.
+/// A branch that is pointed at, or was a moment ago.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BranchLight {
     pub branch: Option<u32>,
-    /// 0 to 1: how much the branch stands out from dimmed ones.
+    /// 0 to 1: how much it shows its colour and stands out from dimmed ones.
     pub lit: f32,
-    /// Where the light came in, in tree units.
-    pub entry: [f32; 2],
-    /// How far it has run, in tree units.
-    pub front: f32,
-    /// 0 to 1: strength of the split colours.
-    pub strength: f32,
-    /// 0 to 1: brightness of the running white light.
-    pub pulse: f32,
 }
 
-/// Light in one commit.
+/// A commit that is pointed at, or was a moment ago.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DiscLight {
     pub disc: usize,
-    /// 0 to 1: how much the disc has grown.
+    /// 0 to 1: how much it has grown.
     pub up: f32,
-    pub strength: f32,
-    /// 0 to 1: how far the light has run around the rim.
-    pub front: f32,
-    /// The direction it came from, as a unit vector.
-    pub entry: [f32; 2],
 }
 
 /// The parts of the tree that move.
