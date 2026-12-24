@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>gitnewton logos</title>
+<style>
+  body { margin: 0; padding: 28px; background: #e9eaec; color: #17191c; font: 16px "Fira Sans", "Segoe UI", sans-serif; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px 24px; max-width: 1240px; margin: auto; }
+  h2 { margin: 12px 0 2px; font-size: 18px; }
+  p { margin: 0 0 10px; line-height: 1.35; min-height: 2.7em; }
+  .big { width: 168px; display: block; }
+  .bar { display: inline-flex; align-items: center; gap: 14px; padding: 8px 14px; border-radius: 8px; background: #101114; }
+  .bar.light { background: #fff; }
+</style>
+<main></main>
+<script>
+  const logos = [
+    ["1-glass-circle", "Glass circle", "White light goes in, coloured branches come out."],
+    ["2-prism", "Prism", "Newton's own prism, with commits at the ends."],
+    ["3-apple", "Apple", "Newton's apple with a branch inside."],
+    ["4-letter-g", "Letter g", "A commit with a rainbow tail makes a g."],
+    ["5-cradle", "Newton's cradle", "Commits hang in a row, the newest swings."],
+    ["6-falling-apple", "Falling apple", "A branch drops from main and ends in an apple."],
+    ["7-letter-n", "Letter N", "Two branches and a merge make an N."],
+    ["8-colour-ring", "Colour ring", "Newton's colour wheel as one big commit."],
+  ];
+  document.querySelector("main").innerHTML = logos.map(([file, name, about], i) => {
+    const sizes = [48, 32, 24, 16].map(s => `<img src="${file}.svg" width="${s}" height="${s}" alt="">`).join("");
+    return `<section><img class="big" src="${file}.svg" alt="${name}"><h2>${i + 1}. ${name}</h2><p>${about}</p>
+      <span class="bar">${sizes}</span> <span class="bar light">${sizes}</span></section>`;
+  }).join("");
+</script>
+</html>

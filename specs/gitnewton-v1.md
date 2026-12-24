@@ -225,8 +225,10 @@ Dark. Glass sidebar, toolbar, menus and hover boxes. Diffs and logs sit on a sol
 so code stays easy to read. Include empty, loading and error states. Fonts are Fira Sans and
 Fira Mono as in the mockup, shipped with the app under their open font licence.
 
-The README opens with the story behind the name. Logo idea, for later: a white line enters a
-clear glass circle and leaves it as coloured branches.
+The README opens with the story behind the name. The logo, chosen by the owner on 2026-12-24, is
+the letter N made of two branches and a merge in the colours of light: `assets/logo.svg`. After
+changing it, run `cargo run --release -p gitnewton --example icon` to redraw the app's icon. The
+other ideas are in `mockups/logos/`.
 
 ## Done means
 

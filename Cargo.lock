@@ -1629,12 +1629,14 @@ name = "gitnewton"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gitnewton-core",
  "gitnewton-glass",
  "gpui",
  "gpui_platform",
  "image",
  "raw-window-handle",
+ "resvg",
  "unicode-segmentation",
  "windows 0.62.2",
 ]

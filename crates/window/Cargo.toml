@@ -20,6 +20,10 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
+resvg = { version = "0.49", default-features = false }
+
+[build-dependencies]
+embed-resource = "3"
 
 # Opens real (hidden) windows, which Windows only allows on the main thread.
 [[test]]
