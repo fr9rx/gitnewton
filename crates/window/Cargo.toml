@@ -12,6 +12,7 @@ gitnewton-core.workspace = true
 gitnewton-glass.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+unicode-segmentation = "1"
 windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
@@ -23,4 +24,8 @@ raw-window-handle = "0.6"
 # Opens real (hidden) windows, which Windows only allows on the main thread.
 [[test]]
 name = "images"
+harness = false
+
+[[test]]
+name = "repo"
 harness = false

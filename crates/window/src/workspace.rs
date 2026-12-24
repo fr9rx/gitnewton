@@ -1,0 +1,1219 @@
+//! The window: what it knows, and what happens when something is pressed.
+//!
+//! How it looks is in `show`, `panels` and `dialogs`. Git runs on background threads
+//! only; results come back here.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use gitnewton_core::{
+    act::{DeleteBranch, Discard, ForcePush},
+    diff::Line,
+    git::{Cancel, Error, Problem, Result},
+    layout::{Layout, Listed, layout},
+    read::{Change, Kind, Local, Repo, Snapshot},
+    recent, sample,
+    tree::{FileChange, Tree},
+};
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, ScrollEvent, Subscription,
+    UniformListScrollHandle, Window, point, px,
+};
+
+use crate::{
+    bench::{Bench, Scene},
+    field::{Field, FieldEvent},
+    motion::{Click, LEFT, Motion, Target},
+    parts::DIFF_LINE,
+    tree_view::TreePicture,
+};
+
+/// Commits that are loaded at first, and again each time the view nears the oldest one.
+const PAGE: usize = 1_500;
+const PANEL_WIDTH: f64 = 560.0;
+
+pub enum Source {
+    /// Made-up data, for tests and measurements.
+    Sample { tree: Tree, diff_lines: usize },
+    /// A folder to open, or none to start with the welcome screen.
+    Folder(Option<PathBuf>),
+}
+
+pub struct Options {
+    pub source: Source,
+    pub bench: Option<Bench>,
+    /// Where the recent repos are kept. None keeps nothing.
+    pub recent_file: Option<PathBuf>,
+}
+
+/// An open repo and its latest state.
+pub struct Open {
+    pub repo: Repo,
+    pub snapshot: Arc<Snapshot>,
+    pub branches: Arc<Vec<Listed>>,
+    /// How many commits to load.
+    most: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    /// A commit's changes.
+    Commit,
+    /// The changes that are not committed.
+    Changes,
+}
+
+/// What the diff at the bottom of the panel shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    Nothing,
+    CommitFile { id: String, file: FileChange },
+    Change { change: Change, staged: bool },
+}
+
+pub enum DiffState {
+    Loading,
+    Ready(Arc<Vec<Line>>),
+    Failed(String),
+}
+
+pub enum Dialog {
+    /// Choose a repo.
+    Repos,
+    /// What can be done with a branch.
+    Branch(Listed),
+    /// A name for a new branch, which starts at a commit or at the current one.
+    NewBranch {
+        at: Option<(String, String)>,
+    },
+    /// With the lines that would be lost.
+    Discard(Discard, Arc<Vec<Line>>),
+    Delete(DeleteBranch),
+    ForcePush(ForcePush),
+}
+
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
+}
+
+/// Something that is running and can be stopped.
+pub struct Busy {
+    pub what: String,
+    pub cancel: Option<Cancel>,
+}
+
+/// The number and kind of the last thing that was started, so late answers are ignored.
+#[derive(Default)]
+struct Latest {
+    number: u64,
+    cancel: Cancel,
+}
+
+impl Latest {
+    /// Stops what was running and returns the number and the stop button of the next one.
+    fn next(&mut self) -> (u64, Cancel) {
+        self.cancel.cancel();
+        self.number += 1;
+        self.cancel = Cancel::default();
+        (self.number, self.cancel.clone())
+    }
+}
+
+pub struct Workspace {
+    pub motion: Motion,
+    pub(crate) picture: Arc<TreePicture>,
+    pub(crate) text_zoom: f64,
+    last_frame: Option<Instant>,
+    /// Set while a next frame is on its way.
+    animating: bool,
+
+    pub open: Option<Open>,
+    /// The first read of a repo is still going on.
+    pub loading: bool,
+    /// Why the repo could not be opened.
+    pub failed: Option<String>,
+    pub(crate) recent: Vec<PathBuf>,
+    recent_file: Option<PathBuf>,
+    reading: Latest,
+    /// Older commits are on their way.
+    loading_older: bool,
+
+    /// What the side panel shows. Stays set while it slides out.
+    pub panel: Option<Panel>,
+    pub panel_open: bool,
+    /// 0 to 1: how far the panel has slid in.
+    pub(crate) slid: f32,
+    /// Give the panel most of the window.
+    pub wide: bool,
+    /// The commit in the panel, by id, because positions change.
+    pub commit: Option<String>,
+    /// Whole messages of commits, by id.
+    pub(crate) messages: HashMap<String, String>,
+    pub(crate) files: HashMap<String, Arc<Vec<FileChange>>>,
+    counting: Latest,
+    counted: Option<String>,
+    pub shown: Shown,
+    pub diff: DiffState,
+    pub(crate) diff_scroll: UniformListScrollHandle,
+    diffing: Latest,
+
+    pub dialog: Option<Dialog>,
+    pub notice: Option<Notice>,
+    pub busy: Option<Busy>,
+    pub message: Option<Entity<Field>>,
+    pub name: Option<Entity<Field>>,
+
+    bench: Option<Bench>,
+    pub(crate) focus: Option<FocusHandle>,
+    subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(options: Options, calm: bool) -> Self {
+        let (tree, lines, folder) = match options.source {
+            Source::Sample { tree, diff_lines } => (tree, sample::diff(diff_lines), None),
+            Source::Folder(folder) => (Tree::default(), Vec::new(), Some(folder)),
+        };
+        let tree = Arc::new(tree);
+        let mut motion = Motion::new(tree.clone());
+        motion.calm = calm;
+        let shows_diff = options
+            .bench
+            .as_ref()
+            .is_some_and(|bench| bench.scene == Scene::Diff);
+        let recent = options.recent_file.as_deref().map(recent::load);
+        let mut this = Self {
+            motion,
+            picture: Arc::new(TreePicture::new(&tree)),
+            text_zoom: 1.0,
+            last_frame: None,
+            animating: false,
+            open: None,
+            loading: false,
+            failed: None,
+            recent: recent.unwrap_or_default(),
+            recent_file: options.recent_file,
+            reading: Latest::default(),
+            loading_older: false,
+            panel: None,
+            panel_open: false,
+            slid: 0.0,
+            wide: shows_diff,
+            commit: None,
+            messages: HashMap::new(),
+            files: HashMap::new(),
+            counting: Latest::default(),
+            counted: None,
+            shown: Shown::Nothing,
+            diff: DiffState::Ready(Arc::new(lines)),
+            diff_scroll: UniformListScrollHandle::new(),
+            diffing: Latest::default(),
+            dialog: None,
+            notice: None,
+            busy: None,
+            message: None,
+            name: None,
+            bench: options.bench,
+            focus: None,
+            subscriptions: Vec::new(),
+        };
+        if let Some(folder) = folder {
+            // Opened with the first frame, when there is a window to answer to.
+            this.recent.retain(|other| Some(other) != folder.as_ref());
+            if let Some(folder) = folder {
+                this.recent.insert(0, folder);
+                this.loading = true;
+            }
+        }
+        if shows_diff {
+            this.open_commit_at(tree.commits.len() - 1);
+        }
+        this
+    }
+
+    /// Whether this is made-up data without a repo behind it.
+    pub fn is_sample(&self) -> bool {
+        self.open.is_none() && !self.motion.tree.commits.is_empty()
+    }
+
+    /// Things that need the window. Runs before the first frame.
+    pub(crate) fn set_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.motion.names = self.picture.names(window);
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        self.focus = Some(focus);
+
+        let message = cx.new(|cx| Field::new("What did you change?", 3, cx));
+        let name = cx.new(|cx| Field::new("Name of the branch", 1, cx));
+        self.subscriptions = vec![
+            cx.subscribe(&message, |this, _, event, cx| {
+                match event {
+                    FieldEvent::Submitted => this.commit_staged(cx),
+                    FieldEvent::Changed => cx.notify(),
+                };
+            }),
+            cx.subscribe(&name, |this, _, event, cx| {
+                match event {
+                    FieldEvent::Submitted => this.create_branch(cx),
+                    FieldEvent::Changed => cx.notify(),
+                };
+            }),
+            // Files may have changed while the user was in another program.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() && !this.loading {
+                    this.refresh(cx);
+                }
+            }),
+        ];
+        self.message = Some(message);
+        self.name = Some(name);
+        if self.loading
+            && let Some(folder) = self.recent.first().cloned()
+        {
+            self.open_folder(folder, cx);
+        }
+    }
+
+    // ---- opening and reading
+
+    pub fn open_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            self.say_busy(cx);
+            return;
+        }
+        self.dialog = None;
+        self.notice = None;
+        self.failed = None;
+        self.loading = true;
+        self.panel_open = false;
+        let (number, cancel) = self.reading.next();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let repo = Repo::open(&folder)?;
+            let (snapshot, layout) = read(&repo, PAGE, &cancel)?;
+            Ok((repo, snapshot, layout))
+        });
+        cx.spawn(async move |this, cx| {
+            let answer: Result<_> = work.await;
+            this.update(cx, |this, cx| {
+                if this.reading.number != number {
+                    return;
+                }
+                this.loading = false;
+                this.loading_older = false;
+                match answer {
+                    Ok((repo, snapshot, layout)) => {
+                        this.remember(repo.folder());
+                        // A question that is still open is about the other repo.
+                        this.dialog = None;
+                        this.shown = Shown::Nothing;
+                        this.commit = None;
+                        this.panel = None;
+                        this.messages.clear();
+                        this.files.clear();
+                        this.open = Some(Open {
+                            repo,
+                            snapshot: Arc::new(snapshot),
+                            branches: Arc::new(layout.branches),
+                            most: PAGE,
+                        });
+                        this.set_tree(layout.tree, false);
+                        if let Some(message) = this.message.clone() {
+                            message.update(cx, |field, cx| field.clear(cx));
+                        }
+                    }
+                    Err(error) => this.failed = Some(error.message),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remember(&mut self, folder: &Path) {
+        if let Some(file) = &self.recent_file {
+            // Not being able to remember is no reason to stop working.
+            if let Err(error) = recent::remember(file, folder) {
+                eprintln!("could not write {}: {error}", file.display());
+            }
+            self.recent = recent::load(file);
+        }
+    }
+
+    pub fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(folders))) = answer.await
+                && let Some(folder) = folders.into_iter().next()
+            {
+                this.update(cx, |this, cx| this.open_folder(folder, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the repo again and shows what is new.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let (repo, most) = (open.repo.clone(), open.most);
+        let (number, cancel) = self.reading.next();
+        let work = cx
+            .background_executor()
+            .spawn(async move { read(&repo, most, &cancel) });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                if this.reading.number != number {
+                    return;
+                }
+                this.loading_older = false;
+                match answer {
+                    Ok((snapshot, layout)) => this.apply(snapshot, layout, cx),
+                    Err(error) => this.show_error(error, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply(&mut self, snapshot: Snapshot, layout: Layout, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let old = open.snapshot.clone();
+        let same_history = old.log == snapshot.log
+            && *open.branches == layout.branches
+            && old.status.commit == snapshot.status.commit
+            && old.status.branch == snapshot.status.branch
+            && old.refs.tags == snapshot.refs.tags
+            && old.refs.remotes == snapshot.refs.remotes;
+        open.snapshot = Arc::new(snapshot);
+        open.branches = Arc::new(layout.branches);
+        if !same_history {
+            self.set_tree(layout.tree, true);
+        }
+        self.update_shown_change(cx);
+        cx.notify();
+    }
+
+    fn set_tree(&mut self, tree: Tree, keep_place: bool) {
+        let old = self.motion.tree.clone();
+        let same = if keep_place {
+            self.motion.middle_commit().and_then(|commit| {
+                let id = &old.commits[commit].id;
+                let now = tree.commits.iter().position(|c| c.id == *id)?;
+                Some([old.position(commit), tree.position(now)])
+            })
+        } else {
+            None
+        };
+        let tree = Arc::new(tree);
+        self.picture = Arc::new(TreePicture::new(&tree));
+        self.motion.replace_tree(tree, same);
+        // Measured with the next frame.
+        self.motion.names.clear();
+    }
+
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open
+            && open.snapshot.more
+            && !self.loading_older
+            && !self.loading
+            && self.motion.nears_the_start()
+        {
+            self.loading_older = true;
+            open.most += PAGE.max(open.most / 2);
+            self.refresh(cx);
+        }
+    }
+
+    // ---- doing something
+
+    /// Runs one action in the background, then reads the repo again.
+    fn act(
+        &mut self,
+        what: impl Into<String>,
+        cancel: Option<Cancel>,
+        work: impl FnOnce(&Repo) -> Result<()> + Send + 'static,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
+            self.say_busy(cx);
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let repo = open.repo.clone();
+        self.notice = None;
+        self.busy = Some(Busy {
+            what: what.into(),
+            cancel,
+        });
+        cx.notify();
+        let work = cx.background_executor().spawn(async move { work(&repo) });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match answer {
+                    Ok(()) => then(this, cx),
+                    Err(error) => this.show_error(error, cx),
+                }
+                // Also after a failure: it may have done a part.
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Looks something up in the background, then opens a dialog about it.
+    fn look<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&Repo) -> Result<T> + Send + 'static,
+        then: impl FnOnce(T) -> Dialog + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let repo = open.repo.clone();
+        let folder = repo.folder().to_owned();
+        self.notice = None;
+        let work = cx.background_executor().spawn(async move { work(&repo) });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                // The answer to a question about one repo must never act on another.
+                if this
+                    .open
+                    .as_ref()
+                    .is_none_or(|open| open.repo.folder() != folder)
+                {
+                    return;
+                }
+                match answer {
+                    Ok(answer) => this.dialog = Some(then(answer)),
+                    Err(error) => this.show_error(error, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn say_busy(&mut self, cx: &mut Context<Self>) {
+        let what = self.busy.as_ref().map_or("", |busy| busy.what.as_str());
+        self.notice = Some(Notice {
+            text: format!("One thing at a time: {what}…"),
+            error: false,
+        });
+        cx.notify();
+    }
+
+    fn show_error(&mut self, error: Error, cx: &mut Context<Self>) {
+        if error.problem != Problem::Cancelled {
+            self.notice = Some(Notice {
+                text: error.message,
+                error: true,
+            });
+        }
+        cx.notify();
+    }
+
+    fn show_done(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.notice = Some(Notice {
+            text: text.clone(),
+            error: false,
+        });
+        cx.notify();
+        let timer = cx.background_executor().timer(Duration::from_secs(4));
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| {
+                if this
+                    .notice
+                    .as_ref()
+                    .is_some_and(|n| !n.error && n.text == text)
+                {
+                    this.notice = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn changes(&self) -> &[Change] {
+        let open = self.open.as_ref();
+        open.map_or(&[], |open| &open.snapshot.status.changes)
+    }
+
+    /// The current branch.
+    pub fn current(&self) -> Option<&Local> {
+        let snapshot = &self.open.as_ref()?.snapshot;
+        let name = snapshot.status.branch.as_ref()?;
+        snapshot
+            .refs
+            .locals
+            .iter()
+            .find(|branch| branch.name == *name)
+    }
+
+    pub fn stage(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.act(
+            "Staging",
+            None,
+            move |repo| repo.stage(&changes),
+            |_, _| {},
+            cx,
+        );
+    }
+
+    pub fn unstage(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.act(
+            "Unstaging",
+            None,
+            move |repo| repo.unstage(&changes),
+            |_, _| {},
+            cx,
+        );
+    }
+
+    /// Why committing is not possible right now.
+    pub fn cannot_commit(&self, cx: &gpui::App) -> Option<&'static str> {
+        let changes = self.changes();
+        let message = self.message.as_ref().map(|field| field.read(cx).text());
+        let merging = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.snapshot.status.merging);
+        if changes.iter().any(|c| c.unstaged == Some(Kind::Conflict)) {
+            Some("Solve the conflicts in your editor, then stage those files")
+        } else if !merging && changes.iter().all(|change| change.staged.is_none()) {
+            Some("Stage a file to commit it")
+        } else if message.is_none_or(|text| text.trim().is_empty()) {
+            Some("Write a message first")
+        } else {
+            None
+        }
+    }
+
+    pub fn commit_staged(&mut self, cx: &mut Context<Self>) {
+        if self.cannot_commit(cx).is_some() {
+            return;
+        }
+        let Some(field) = self.message.clone() else {
+            return;
+        };
+        let message = field.read(cx).text().to_owned();
+        self.act(
+            "Committing",
+            None,
+            move |repo| repo.commit(&message),
+            move |this, cx| {
+                field.update(cx, |field, cx| field.clear(cx));
+                this.show_done("Committed", cx);
+            },
+            cx,
+        );
+    }
+
+    pub fn fetch(&mut self, cx: &mut Context<Self>) {
+        let cancel = Cancel::default();
+        let stop = cancel.clone();
+        self.act(
+            "Fetching",
+            Some(cancel),
+            move |repo| repo.fetch(&stop),
+            |this, cx| this.show_done("Fetched", cx),
+            cx,
+        );
+    }
+
+    pub fn pull(&mut self, cx: &mut Context<Self>) {
+        let cancel = Cancel::default();
+        let stop = cancel.clone();
+        self.act(
+            "Pulling",
+            Some(cancel),
+            move |repo| repo.pull(&stop),
+            |this, cx| this.show_done("Pulled", cx),
+            cx,
+        );
+    }
+
+    pub fn push(&mut self, branch: Local, cx: &mut Context<Self>) {
+        self.dialog = None;
+        let cancel = Cancel::default();
+        let stop = cancel.clone();
+        let done = format!("Pushed {}", branch.name);
+        self.act(
+            format!("Pushing {}", branch.name),
+            Some(cancel),
+            move |repo| repo.push(&branch, &stop),
+            |this, cx| this.show_done(done, cx),
+            cx,
+        );
+    }
+
+    pub fn switch(&mut self, branch: &Listed, cx: &mut Context<Self>) {
+        self.dialog = None;
+        let (name, remote) = (branch.name.clone(), branch.remote);
+        self.act(
+            format!("Switching to {name}"),
+            None,
+            move |repo| {
+                if remote {
+                    repo.switch_to_remote(&name)
+                } else {
+                    repo.switch(&name)
+                }
+            },
+            |_, _| {},
+            cx,
+        );
+    }
+
+    /// Asks for the name of a new branch. `at` is a commit's id and its message.
+    pub fn ask_name(
+        &mut self,
+        at: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialog = Some(Dialog::NewBranch { at });
+        if let Some(field) = self.name.clone() {
+            field.update(cx, |field, cx| field.clear(cx));
+            field.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn create_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::NewBranch { at }) = &self.dialog else {
+            return;
+        };
+        let at = at.as_ref().map(|(id, _)| id.clone());
+        let Some(field) = &self.name else { return };
+        let name = field.read(cx).text().trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let done = format!("You are on {name} now");
+        self.act(
+            format!("Creating {name}"),
+            None,
+            move |repo| repo.create_branch(&name, at.as_deref()),
+            |this, cx| {
+                this.dialog = None;
+                this.show_done(done, cx);
+            },
+            cx,
+        );
+    }
+
+    // ---- risky actions: first look, then ask, then do
+
+    pub fn ask_discard(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.look(
+            move |repo| {
+                let plan = repo.plan_discard(&changes)?;
+                let lines = plan.lines();
+                Ok((plan, lines))
+            },
+            |(plan, lines)| Dialog::Discard(plan, Arc::new(lines)),
+            cx,
+        );
+    }
+
+    pub fn ask_delete(&mut self, name: String, cx: &mut Context<Self>) {
+        let main = self.open.as_ref().and_then(|o| o.snapshot.main.clone());
+        self.look(
+            move |repo| repo.plan_delete_branch(&name, main.as_deref()),
+            Dialog::Delete,
+            cx,
+        );
+    }
+
+    pub fn ask_force_push(&mut self, branch: Local, cx: &mut Context<Self>) {
+        self.look(
+            move |repo| repo.plan_force_push(&branch),
+            Dialog::ForcePush,
+            cx,
+        );
+    }
+
+    /// The user has read what will be lost and said yes.
+    pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            self.say_busy(cx);
+            return;
+        }
+        match self.dialog.take() {
+            Some(Dialog::Discard(plan, _)) => self.act(
+                "Discarding",
+                None,
+                move |repo| repo.discard(&plan),
+                |this, cx| this.show_done("Discarded", cx),
+                cx,
+            ),
+            Some(Dialog::Delete(plan)) => {
+                let done = format!("Deleted {}", plan.name);
+                self.act(
+                    format!("Deleting {}", plan.name),
+                    None,
+                    move |repo| repo.delete_branch(&plan),
+                    |this, cx| this.show_done(done, cx),
+                    cx,
+                );
+            }
+            Some(Dialog::ForcePush(plan)) => {
+                let cancel = Cancel::default();
+                let stop = cancel.clone();
+                let done = format!("Pushed {}", plan.branch);
+                self.act(
+                    format!("Pushing {}", plan.branch),
+                    Some(cancel),
+                    move |repo| repo.force_push(&plan, &stop),
+                    |this, cx| this.show_done(done, cx),
+                    cx,
+                );
+            }
+            other => self.dialog = other,
+        }
+    }
+
+    // ---- the side panel
+
+    pub fn open_commit_at(&mut self, commit: usize) {
+        let id = self.motion.tree.commits[commit].id.clone();
+        self.commit = Some(id);
+        self.panel = Some(Panel::Commit);
+        self.panel_open = true;
+    }
+
+    pub fn open_commit(&mut self, commit: usize, cx: &mut Context<Self>) {
+        self.open_commit_at(commit);
+        let Some(open) = &self.open else { return };
+        let Some(id) = self.commit.clone() else {
+            return;
+        };
+        self.shown = Shown::Nothing;
+        self.diff = DiffState::Loading;
+        let repo = open.repo.clone();
+        let known = self.files.get(&id).cloned();
+        let (number, cancel) = self.diffing.next();
+        let wanted = id.clone();
+        let work = cx.background_executor().spawn(async move {
+            let message = repo.commit_message(&id, &cancel)?;
+            let files = match known {
+                Some(files) => files,
+                None => Arc::new(repo.commit_files(&id, &cancel)?),
+            };
+            Ok((message, files))
+        });
+        cx.spawn(async move |this, cx| {
+            let answer: Result<_> = work.await;
+            this.update(cx, |this, cx| {
+                if this.diffing.number != number {
+                    return;
+                }
+                match answer {
+                    Ok((message, files)) => {
+                        this.messages.insert(wanted.clone(), message);
+                        this.files.insert(wanted.clone(), files.clone());
+                        match files.first() {
+                            Some(file) => this.show_commit_file(wanted, file.clone(), cx),
+                            None => this.diff = DiffState::Ready(Arc::default()),
+                        }
+                    }
+                    Err(error) => this.diff = DiffState::Failed(error.message),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn show_commit_file(&mut self, id: String, file: FileChange, cx: &mut Context<Self>) {
+        self.shown = Shown::CommitFile {
+            id: id.clone(),
+            file: file.clone(),
+        };
+        self.load_diff(
+            true,
+            move |repo, cancel| repo.commit_diff(&id, &file, cancel),
+            cx,
+        );
+    }
+
+    pub fn open_changes(&mut self, cx: &mut Context<Self>) {
+        self.panel = Some(Panel::Changes);
+        self.panel_open = true;
+        self.shown = Shown::Nothing;
+        self.diff = DiffState::Ready(Arc::default());
+        self.update_shown_change(cx);
+        cx.notify();
+    }
+
+    pub fn show_change(&mut self, change: Change, staged: bool, cx: &mut Context<Self>) {
+        let same_file = matches!(
+            &self.shown,
+            Shown::Change { change: old, staged: was } if old.path == change.path && *was == staged
+        );
+        self.shown = Shown::Change {
+            change: change.clone(),
+            staged,
+        };
+        self.load_diff(
+            !same_file,
+            move |repo, cancel| repo.change_diff(&change, staged, cancel),
+            cx,
+        );
+    }
+
+    /// After reading the repo again: follow the file in the panel, or pick another one.
+    fn update_shown_change(&mut self, cx: &mut Context<Self>) {
+        if self.panel != Some(Panel::Changes) {
+            return;
+        }
+        let changes = self.changes();
+        let has = |change: &Change, staged: bool| {
+            if staged {
+                change.staged.is_some()
+            } else {
+                change.unstaged.is_some()
+            }
+        };
+        let followed = match &self.shown {
+            Shown::Change { change, staged } => {
+                let now = changes.iter().find(|now| now.path == change.path);
+                now.map(|now| {
+                    (
+                        now.clone(),
+                        if has(now, *staged) { *staged } else { !*staged },
+                    )
+                })
+            }
+            _ => None,
+        };
+        let first = || {
+            let unstaged = changes.iter().find(|change| change.unstaged.is_some());
+            let any = unstaged.or(changes.first())?;
+            Some((any.clone(), any.unstaged.is_none()))
+        };
+        match followed.or_else(first) {
+            Some((change, staged)) => self.show_change(change, staged, cx),
+            None => {
+                self.shown = Shown::Nothing;
+                self.diff = DiffState::Ready(Arc::default());
+            }
+        }
+    }
+
+    fn load_diff(
+        &mut self,
+        from_the_top: bool,
+        work: impl FnOnce(&Repo, &Cancel) -> Result<Vec<Line>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let repo = open.repo.clone();
+        let (number, cancel) = self.diffing.next();
+        if from_the_top {
+            self.diff = DiffState::Loading;
+            self.scroll_diff_to(0.0);
+        }
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { work(&repo, &cancel) });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                if this.diffing.number == number {
+                    this.diff = match answer {
+                        Ok(lines) => DiffState::Ready(Arc::new(lines)),
+                        Err(error) => DiffState::Failed(error.message),
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn scroll_diff_to(&self, offset: f32) {
+        let scroll = self.diff_scroll.0.borrow().base_handle.clone();
+        scroll.set_offset(point(px(0.0), px(-offset)));
+    }
+
+    pub fn close_panel(&mut self) {
+        self.panel_open = false;
+    }
+
+    /// The files of a commit, if they are known.
+    pub fn files_of(&self, commit: usize) -> Option<&[FileChange]> {
+        let commit = &self.motion.tree.commits[commit];
+        commit
+            .files
+            .as_deref()
+            .or_else(|| self.files.get(&commit.id).map(|files| files.as_slice()))
+    }
+
+    /// Reads the files of the commit under the pointer, for its hover box.
+    fn count_files(&mut self, cx: &mut Context<Self>) {
+        let Some(Target::Commit(commit)) = self.motion.target() else {
+            self.counted = None;
+            return;
+        };
+        if self.files_of(commit).is_some() {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let id = self.motion.tree.commits[commit].id.clone();
+        if self.counted.as_ref() == Some(&id) {
+            return;
+        }
+        self.counted = Some(id.clone());
+        let repo = open.repo.clone();
+        let (number, cancel) = self.counting.next();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            // Not for every commit that the pointer only passes.
+            executor.timer(Duration::from_millis(90)).await;
+            if cancel.is_cancelled() {
+                return;
+            }
+            let wanted = id.clone();
+            let work = executor.spawn(async move { repo.commit_files(&id, &cancel) });
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                if this.counting.number == number
+                    && let Ok(files) = answer
+                {
+                    this.files.insert(wanted, Arc::new(files));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- time
+
+    pub(crate) fn panel_width(&self, window_width: f64) -> f64 {
+        let most = window_width - LEFT - 28.0;
+        if self.wide {
+            most
+        } else {
+            PANEL_WIDTH.min(most.max(400.0)).min(window_width - 28.0)
+        }
+    }
+
+    /// Moves everything on by `dt` seconds. Returns whether another frame is needed.
+    pub fn tick(&mut self, dt: f32, size: [f64; 2]) -> bool {
+        let goal = if self.panel_open { 1.0 } else { 0.0 };
+        let mut busy = self.slid != goal;
+        if busy {
+            let step = if self.motion.calm { 1.0 } else { dt / 0.34 };
+            self.slid = if goal > self.slid {
+                (self.slid + step).min(1.0)
+            } else {
+                (self.slid - step).max(0.0)
+            };
+        }
+        self.motion.covered = if self.panel_open {
+            self.panel_width(size[0]) + 14.0
+        } else {
+            0.0
+        };
+        busy |= self.motion.tick(dt);
+        if self.motion.view().zoom == self.motion.goal_zoom() {
+            self.text_zoom = self.motion.goal_zoom();
+        }
+        busy
+    }
+
+    pub(crate) fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let size = window.viewport_size();
+        let size = [f32::from(size.width) as f64, f32::from(size.height) as f64];
+        let now = Instant::now();
+        // After a rest, the first frame counts as one ordinary frame.
+        let dt = match self.last_frame.replace(now) {
+            Some(last) if self.animating => (now - last).as_secs_f32(),
+            _ => 1.0 / 60.0,
+        };
+        self.animating = false;
+
+        let mut busy = false;
+        if let Some(mut bench) = self.bench.take() {
+            if let Some(time) = bench.frame() {
+                bench.play(time, &mut self.motion, size);
+                if bench.scene == Scene::Diff
+                    && let DiffState::Ready(lines) = &self.diff
+                {
+                    let height = lines.len() as f32 * DIFF_LINE - 600.0;
+                    self.scroll_diff_to(bench.diff_offset(time, height));
+                }
+                self.bench = Some(bench);
+                busy = true;
+            } else {
+                cx.quit();
+            }
+        }
+        if self.motion.names.is_empty() {
+            self.motion.names = self.picture.names(window);
+        }
+        busy |= self.tick(dt, size);
+        self.load_older(cx);
+        self.count_files(cx);
+        if busy {
+            self.animating = true;
+            window.request_animation_frame();
+        }
+    }
+
+    // ---- input
+
+    fn benching(&self) -> bool {
+        self.bench.is_some()
+    }
+
+    pub(crate) fn on_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.benching() {
+            self.motion.pointer_moved(window_point(event.position));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if !hovered && !self.benching() {
+            self.motion.pointer_left();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.benching() {
+            if let Some(focus) = self.focus.clone() {
+                focus.focus(window, cx);
+            }
+            self.motion.pressed(window_point(event.position));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match self.motion.released() {
+            Click::Open(commit) => self.open_commit(commit, cx),
+            Click::Close => self.close_panel(),
+            Click::Nothing => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn on_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.benching() {
+            // Browsers scroll 100 pixels for a wheel step of 3 lines.
+            let delta = event.delta.pixel_delta(px(100.0 / 3.0));
+            self.motion
+                .wheel(window_point(event.position), -f32::from(delta.y) as f64);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let control = event.keystroke.modifiers.control;
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                if self.dialog.is_some() {
+                    self.close_dialog(window, cx);
+                } else if self.notice.take().is_none() {
+                    self.close_panel();
+                }
+                cx.notify();
+            }
+            "f5" => self.refresh(cx),
+            "o" if control => self.pick_folder(window, cx),
+            _ => {}
+        }
+    }
+
+    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = None;
+        if let Some(focus) = self.focus.clone() {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a branch in the tree, from the sidebar.
+    pub fn go_to_listed(&mut self, branch: &Listed, cx: &mut Context<Self>) {
+        let Some(commit) = branch.commit else {
+            self.show_done(
+                format!("{} is older than the commits that are loaded", branch.name),
+                cx,
+            );
+            return;
+        };
+        let tree = &self.motion.tree;
+        let lane = tree.commits[commit].branch;
+        if tree.branches[lane].name == branch.name && tree.commits_of(lane).count() < 9 {
+            self.motion.go_to(lane);
+        } else {
+            self.motion.go_to_commit(commit);
+        }
+        cx.notify();
+    }
+}
+
+fn read(repo: &Repo, most: usize, cancel: &Cancel) -> Result<(Snapshot, Layout)> {
+    let snapshot = repo.snapshot(most, cancel)?;
+    let layout = layout(&snapshot);
+    Ok((snapshot, layout))
+}
+
+fn window_point(at: gpui::Point<gpui::Pixels>) -> [f64; 2] {
+    [f32::from(at.x) as f64, f32::from(at.y) as f64]
+}

@@ -1,11 +1,15 @@
-//! gitnewton's window. For now it holds the glass test: the sample tree, the glass panels
-//! and a long diff, with nothing of Git behind them.
+//! gitnewton's window: the branch tree of a repo, and everything around it.
 
 pub mod bench;
-pub mod glass_test;
+mod dialogs;
+pub mod field;
 pub mod grow;
 pub mod motion;
+mod panels;
+mod parts;
+mod show;
 pub mod tree_view;
+pub mod workspace;
 
 use std::borrow::Cow;
 
@@ -47,6 +51,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
         Cow::Borrowed(include_bytes!("../../../assets/fonts/FiraMono-Regular.ttf")),
     ])?;
     cx.set_reduce_motion(!animations_enabled());
+    field::bind_keys(cx);
     Ok(())
 }
 

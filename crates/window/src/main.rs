@@ -5,16 +5,21 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::{Context as _, Result, bail};
 use gitnewton::{
     bench::{Bench, Scene},
-    glass_test::{GlassTest, Options},
+    workspace::{Options, Source, Workspace},
 };
-use gitnewton_core::sample;
+use gitnewton_core::{recent, sample};
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 
-const HELP: &str = "The glass test takes:
-  --commits <count>   show a generated history instead of the sample project
+const HELP: &str = "gitnewton [folder]
+  Opens the repo in a folder, or the last one that was open.
+
+For tests and measurements:
+  --sample            show the sample project instead of a repo
+  --commits <count>   show a generated history instead of a repo
   --bench <scene>     glide, hover, zoom, diff or idle: measure frames, then quit
   --seconds <count>   how long to measure (10)
   --report <file>     where to write the measurements (bench.txt)
+  --recent <file>     where the list of recent repos is kept
   --maximized         fill the screen";
 
 struct Arguments {
@@ -25,37 +30,63 @@ struct Arguments {
 }
 
 fn arguments() -> Result<Arguments> {
+    let mut folder = None;
+    let mut is_sample = false;
     let mut commits = None;
     let mut scene = None;
     let mut seconds = 10.0;
     let mut report = PathBuf::from("bench.txt");
+    let mut recent_file = recent::default_file();
     let mut maximized = false;
     let mut idle = false;
-    let mut rest = std::env::args().skip(1);
-    while let Some(name) = rest.next() {
-        if name == "--maximized" {
-            maximized = true;
+    let mut rest = std::env::args_os().skip(1);
+    while let Some(argument) = rest.next() {
+        let Some(name) = argument.to_str().filter(|text| text.starts_with("--")) else {
+            folder = Some(PathBuf::from(argument));
             continue;
+        };
+        match name {
+            "--maximized" => {
+                maximized = true;
+                continue;
+            }
+            "--sample" => {
+                is_sample = true;
+                continue;
+            }
+            _ => {}
         }
         let value = rest
             .next()
             .with_context(|| format!("{name} needs a value\n{HELP}"))?;
-        match name.as_str() {
-            "--commits" => commits = Some(value.parse().context("--commits needs a number")?),
-            "--bench" if value == "idle" => idle = true,
-            "--bench" => scene = Some(Scene::parse(&value).context("unknown bench scene")?),
-            "--seconds" => seconds = value.parse().context("--seconds needs a number")?,
+        let text = value.to_string_lossy();
+        match name {
+            "--commits" => commits = Some(text.parse().context("--commits needs a number")?),
+            "--bench" if text == "idle" => idle = true,
+            "--bench" => scene = Some(Scene::parse(&text).context("unknown bench scene")?),
+            "--seconds" => seconds = text.parse().context("--seconds needs a number")?,
             "--report" => report = value.into(),
+            "--recent" => recent_file = Some(value.into()),
             _ => bail!("unknown argument {name}\n{HELP}"),
         }
     }
+    // A measurement without a folder uses made-up data, so it can be repeated.
+    let is_sample = is_sample || commits.is_some() || (scene.is_some() && folder.is_none());
+    let source = if is_sample {
+        Source::Sample {
+            tree: commits.map_or_else(sample::mockup, sample::generated),
+            diff_lines: 10_000,
+        }
+    } else {
+        let last = || recent::load(recent_file.as_ref()?).into_iter().next();
+        Source::Folder(folder.or_else(last))
+    };
     Ok(Arguments {
         idle_report: idle.then(|| report.clone()),
         options: Options {
-            tree: commits.map_or_else(sample::mockup, sample::generated),
-            diff_lines: 10_000,
-            wide_diff: scene == Some(Scene::Diff),
+            source,
             bench: scene.map(|scene| Bench::new(scene, seconds, report)),
+            recent_file,
         },
         maximized,
     })
@@ -82,12 +113,12 @@ fn main() -> Result<()> {
                     title: Some("gitnewton".into()),
                     ..Default::default()
                 }),
-                window_min_size: Some(size(px(720.0), px(480.0))),
+                window_min_size: Some(size(px(860.0), px(520.0))),
                 ..Default::default()
             },
             |_, cx| {
                 let calm = cx.reduce_motion();
-                cx.new(|_| GlassTest::new(options, calm))
+                cx.new(|_| Workspace::new(options, calm))
             },
         )
         .detach_and_log_err(cx);

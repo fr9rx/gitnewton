@@ -7,8 +7,8 @@ use std::{cell::RefCell, path::PathBuf, process::exit, rc::Rc, time::Duration};
 
 use anyhow::{Result, ensure};
 use gitnewton::{
-    glass_test::{GlassTest, Options},
     motion::Target,
+    workspace::{Options, Source, Workspace},
 };
 use gitnewton_core::sample;
 use gpui::{
@@ -157,16 +157,18 @@ async fn window_changes(cx: &mut gpui::AsyncApp) -> Result<()> {
 
 struct Stage {
     window: AnyWindowHandle,
-    view: Entity<GlassTest>,
+    view: Entity<Workspace>,
 }
 
 impl Stage {
     async fn open(commits: Option<usize>, cx: &mut gpui::AsyncApp) -> Result<Self> {
         let options = Options {
-            tree: commits.map_or_else(sample::mockup, sample::generated),
-            diff_lines: 10_000,
-            wide_diff: false,
+            source: Source::Sample {
+                tree: commits.map_or_else(sample::mockup, sample::generated),
+                diff_lines: 10_000,
+            },
             bench: None,
+            recent_file: None,
         };
         let window = cx
             .update(|cx| {
@@ -182,7 +184,7 @@ impl Stage {
                         show: false,
                         ..Default::default()
                     },
-                    |_, cx| cx.new(|_| GlassTest::new(options, false)),
+                    |_, cx| cx.new(|_| Workspace::new(options, false)),
                 )
             })
             .await?;
@@ -476,7 +478,7 @@ fn long_history(stage: &mut Stage, cx: &mut App) -> Result<()> {
 }
 
 fn diff(stage: &mut Stage, cx: &mut App) -> Result<()> {
-    stage.view.update(cx, |view, _| view.open(START));
+    stage.view.update(cx, |view, _| view.open_commit_at(START));
     stage.pass(60, cx)?;
     let picture = stage.picture("diff", cx)?;
     // Just inside the right end of the lines, clear of their text.

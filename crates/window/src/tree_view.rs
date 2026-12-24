@@ -1,12 +1,12 @@
 //! Paints the branch tree: lines and points, then the names on top of them.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use gitnewton_core::tree::Tree;
+use gitnewton_core::tree::{Mark, Tree};
 use gitnewton_glass::{Disc, Line, TreeLight, TreeShape, TreeView, paint_tree};
 use gpui::{
-    App, Bounds, FontWeight, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, font,
-    point, px, rgb,
+    App, Bounds, FontWeight, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, fill,
+    font, point, px, rgb, size,
 };
 
 use crate::{SANS, ink, motion::NameBox};
@@ -21,6 +21,21 @@ struct Label {
     color: Option<u32>,
     size: f32,
     weight: FontWeight,
+    /// Drawn on a small plate, so it stays readable on top of lines.
+    plate: bool,
+}
+
+/// Longer branch names are cut off in the tree. The sidebar and the hover box have room.
+const LONGEST_NAME: usize = 26;
+/// A commit shows this many labels, and then only how many more there are.
+const MOST_MARKS: usize = 3;
+
+fn shortened(name: &str) -> SharedString {
+    if name.chars().count() <= LONGEST_NAME {
+        return name.to_owned().into();
+    }
+    let start: String = name.chars().take(LONGEST_NAME - 1).collect();
+    format!("{start}…").into()
 }
 
 /// Where a label goes from left to right, in tree units.
@@ -50,6 +65,15 @@ impl Place {
     }
 }
 
+/// Where a branch starts and ends.
+#[derive(Clone, Copy)]
+struct Ends {
+    first: [f32; 2],
+    /// Where its second point is, from left to right.
+    second: Option<f32>,
+    last: [f32; 2],
+}
+
 /// The parts of a tree's picture that stay the same from frame to frame.
 pub struct TreePicture {
     shape: TreeShape,
@@ -75,9 +99,7 @@ impl TreePicture {
                 [color.r, color.g, color.b]
             })
             .collect();
-        // Per branch: its first point, where the second one is, and its last point.
-        let mut ends: Vec<Option<([f32; 2], Option<f32>, [f32; 2])>> =
-            vec![None; tree.branches.len()];
+        let mut ends: Vec<Option<Ends>> = vec![None; tree.branches.len()];
         let mut discs = Vec::with_capacity(tree.commits.len());
         for (index, commit) in tree.commits.iter().enumerate() {
             let center = tree.position(index);
@@ -86,21 +108,33 @@ impl TreePicture {
                 branch: commit.branch as u32,
             });
             match &mut ends[commit.branch] {
-                Some((_, second, last)) => {
-                    second.get_or_insert(center[0]);
-                    *last = center;
+                Some(ends) => {
+                    ends.second.get_or_insert(center[0]);
+                    ends.last = center;
                 }
-                empty => *empty = Some((center, None, center)),
+                empty => {
+                    *empty = Some(Ends {
+                        first: center,
+                        second: None,
+                        last: center,
+                    });
+                }
             }
         }
         let mut labels = Vec::new();
         for (index, branch) in tree.branches.iter().enumerate() {
-            let Some((first, second, last)) = ends[index] else {
+            let Some(Ends {
+                first,
+                second,
+                last,
+            }) = ends[index]
+            else {
                 continue;
             };
             let below = if branch.name_above { -31.0 } else { 45.0 };
             labels.push(Label {
-                text: branch.name.clone().into(),
+                text: shortened(&branch.name),
+                plate: false,
                 place: Place::Name {
                     first: first[0],
                     second,
@@ -114,6 +148,7 @@ impl TreePicture {
             if branch.here {
                 labels.push(Label {
                     text: "You are here".into(),
+                    plate: false,
                     place: Place::From(last[0] + 30.0),
                     y: last[1] + 6.0,
                     branch: index,
@@ -123,6 +158,7 @@ impl TreePicture {
                 });
             }
         }
+        labels.extend(marks(tree));
         Self {
             shape: TreeShape {
                 lines,
@@ -149,6 +185,43 @@ impl TreePicture {
             })
             .collect()
     }
+}
+
+/// One label per commit that something points at, on the side where no branch name is.
+fn marks(tree: &Tree) -> Vec<Label> {
+    let mut by_commit: BTreeMap<usize, Vec<&Mark>> = BTreeMap::new();
+    for mark in &tree.marks {
+        by_commit.entry(mark.commit).or_default().push(mark);
+    }
+    by_commit
+        .into_iter()
+        .map(|(commit, marks)| {
+            let shown = marks.iter().take(MOST_MARKS);
+            let mut text: Vec<String> = shown.map(|m| shortened(&m.text).to_string()).collect();
+            if marks.len() > MOST_MARKS {
+                text.push(format!("{} more", marks.len() - MOST_MARKS));
+            }
+            let branch = tree.commits[commit].branch;
+            let [x, y] = tree.position(commit);
+            Label {
+                text: text.join("  ·  ").into(),
+                plate: true,
+                place: Place::Name {
+                    first: x,
+                    second: None,
+                },
+                y: if tree.branches[branch].name_above {
+                    y + 39.0
+                } else {
+                    y - 30.0
+                },
+                branch,
+                color: None,
+                size: 14.0,
+                weight: FontWeight::MEDIUM,
+            }
+        })
+        .collect()
 }
 
 impl Label {
@@ -204,6 +277,18 @@ impl TreeFrame {
             let start = point(px(to_window(label.place.start(width))), px(y));
             let height = line.ascent + line.descent;
             let top_left = start - point(px(0.0), line.ascent);
+            if label.plate {
+                let unit = zoom as f32;
+                let room = point(px(8.0 * unit), px(3.0 * unit));
+                let text = size(px(width * unit), height * (zoom / text_zoom) as f32);
+                let ascent = line.ascent * (zoom / text_zoom) as f32;
+                let plate = Bounds {
+                    origin: start - point(px(0.0), ascent) - room,
+                    size: text + size(room.x * 2.0, room.y * 2.0),
+                };
+                let color = gpui::Hsla::from(rgb(0x343842)).opacity(opacity);
+                window.paint_quad(fill(plate, color).corner_radii(px(8.0 * unit)));
+            }
             window.with_text_transformation((zoom / text_zoom) as f32, start, |window| {
                 line.paint(top_left, height, TextAlign::Left, None, window, cx)
                     .ok();

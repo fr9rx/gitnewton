@@ -5,15 +5,14 @@
 
 use std::sync::Arc;
 
-use gitnewton_core::tree::{COLUMN, ROW, Tree};
+use gitnewton_core::tree::{COLUMN, Point, ROW, Tree};
 use gitnewton_glass::{BranchLight, DiscLight, TreeLight, TreeView};
 
 pub const TIP_WIDTH: f64 = 324.0;
 pub const TIP_HEIGHT: f64 = 158.0;
 /// The sidebar and the gaps around it.
 pub const LEFT: f64 = 254.0;
-/// The toolbar's size; it sits 14 from the top right corner.
-pub const BAR_WIDTH: f64 = 250.0;
+/// The toolbar's height; it sits 14 from the top right corner.
 pub const BAR_HEIGHT: f64 = 56.0;
 
 const MIN_ZOOM: f64 = 0.35;
@@ -98,6 +97,8 @@ pub struct Motion {
     pub calm: bool,
     /// Width covered by the open details on the right.
     pub covered: f64,
+    /// Width of the toolbar.
+    pub bar_width: f64,
     /// Where the branch names are, once the view has measured them.
     pub names: Vec<NameBox>,
     view: TreeView,
@@ -134,6 +135,7 @@ impl Motion {
             tree,
             calm: false,
             covered: 0.0,
+            bar_width: 0.0,
             names: Vec::new(),
             view: start,
             goal: start,
@@ -181,17 +183,89 @@ impl Motion {
                 view.y += new[1] - old[1];
             }
         } else {
-            // Open on the newest commits.
-            let (low, high) = self.tree.rows();
-            let rows = (high - low).max(4) as f64;
-            let zoom = ((height - 150.0) / (rows * ROW as f64 + 140.0)).clamp(0.8, 1.1);
-            self.goal = TreeView {
-                x: width - 170.0 - self.end() * zoom,
-                y: height / 2.0 + 10.0,
-                zoom,
-            };
-            self.view = self.goal;
+            self.start_view();
         }
+    }
+
+    /// Opens on the current commit, or on the newest ones if it is among them.
+    fn start_view(&mut self) {
+        let [width, height] = self.size();
+        let (low, high) = self.tree.rows();
+        let rows = (high - low).max(4) as f64;
+        let zoom = ((height - 150.0) / (rows * ROW as f64 + 140.0)).clamp(0.8, 1.1);
+        self.goal = TreeView {
+            x: width - 170.0 - self.end() * zoom,
+            y: height / 2.0 + 10.0,
+            zoom,
+        };
+        if let Some(here) = self.tree.here() {
+            let [x, y] = self.position(here);
+            let left = (LEFT + width) / 2.0;
+            if x * zoom + self.goal.x < left {
+                self.goal.x = left - x * zoom;
+            }
+            let margin = 110.0;
+            let top = y * zoom + self.goal.y;
+            self.goal.y += top.clamp(margin, (height - margin).max(margin)) - top;
+        }
+        self.view = self.goal;
+    }
+
+    /// Shows another state of the same repo. What the user looks at stays in place: `same`
+    /// is a commit's position in the old and in the new tree.
+    pub fn replace_tree(&mut self, tree: Arc<Tree>, same: Option<[Point; 2]>) {
+        self.tree = tree;
+        self.target = None;
+        self.shown = None;
+        self.anchor = None;
+        self.on_commit = false;
+        self.hide_in = None;
+        self.dim = 0.0;
+        self.branches = Default::default();
+        self.discs.clear();
+        self.tip = Default::default();
+        match same {
+            Some([old, new]) => {
+                for view in [&mut self.view, &mut self.goal] {
+                    view.x += (old[0] - new[0]) as f64 * view.zoom;
+                    view.y += (old[1] - new[1]) as f64 * view.zoom;
+                }
+                if let Some(press) = &mut self.press {
+                    press.view.x += (old[0] - new[0]) as f64 * press.view.zoom;
+                    press.view.y += (old[1] - new[1]) as f64 * press.view.zoom;
+                    press.on = None;
+                }
+                if self.press.is_none()
+                    && let Some(pointer) = self.pointer
+                {
+                    self.point_at(pointer);
+                }
+            }
+            None => self.start_view(),
+        }
+    }
+
+    /// The commit nearest to the middle of the view.
+    pub fn middle_commit(&self) -> Option<usize> {
+        let [x, y] = self.to_tree(self.middle());
+        let away = |commit: usize| {
+            let [cx, cy] = self.position(commit);
+            // Mostly by column: rows may be reused.
+            (cx - x).abs() * 4.0 + (cy - y).abs()
+        };
+        (0..self.tree.commits.len()).min_by(|&a, &b| away(a).total_cmp(&away(b)))
+    }
+
+    /// Whether the oldest loaded commit is in view, or nearly.
+    pub fn nears_the_start(&self) -> bool {
+        self.size.is_some() && self.view.x > LEFT - 1500.0
+    }
+
+    /// Moves a commit to the middle and shows its box.
+    pub fn go_to_commit(&mut self, commit: usize) {
+        self.goal.zoom = self.goal.zoom.max(0.9);
+        self.center(self.position(commit));
+        self.show_commit(commit);
     }
 
     fn size(&self) -> [f64; 2] {
@@ -619,7 +693,7 @@ impl Motion {
         let left = (x - TIP_WIDTH / 2.0)
             .min(width - TIP_WIDTH - 12.0)
             .max(LEFT + 8.0);
-        let beside_bar = left + TIP_WIDTH <= width - 14.0 - BAR_WIDTH - 8.0;
+        let beside_bar = left + TIP_WIDTH <= width - 14.0 - self.bar_width - 8.0;
         let highest = if beside_bar {
             12.0
         } else {
@@ -695,8 +769,28 @@ mod tests {
 
     fn motion() -> Motion {
         let mut motion = Motion::new(Arc::new(sample::mockup()));
+        motion.bar_width = 250.0;
         motion.resize(1400.0, 860.0);
         motion
+    }
+
+    #[test]
+    fn another_tree_leaves_the_view_where_it_was() {
+        let mut motion = motion();
+        let old = motion.tree.position(COMMIT);
+        let before = window_position(&motion, COMMIT);
+        // The same history with ten older columns in front.
+        let mut tree = Tree::clone(&motion.tree);
+        for commit in &mut tree.commits {
+            commit.column += 10;
+        }
+        let new = tree.position(COMMIT);
+        motion.replace_tree(Arc::new(tree), Some([old, new]));
+        assert_eq!(window_position(&motion, COMMIT), before);
+        assert_eq!(motion.middle_commit(), {
+            let motion = self::motion();
+            motion.middle_commit()
+        });
     }
 
     fn settle(motion: &mut Motion) -> usize {
