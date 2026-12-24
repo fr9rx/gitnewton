@@ -3,6 +3,10 @@
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+// Changed for gitnewton: adds this module.
+mod glass;
+
+pub use glass::{GlassDrawer, GlassDrawerFactory, GlassFrame, install_glass_drawer};
 
 use std::sync::{
     Arc,

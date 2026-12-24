@@ -67,6 +67,8 @@ use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+// Changed for gitnewton: draws `PrimitiveBatch::Glass` through a `GlassDrawer`.
+use crate::glass::{GlassDrawer, GlassFrame, create_drawer};
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -82,6 +84,8 @@ pub struct D3D11Renderer {
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
+    // gitnewton: created when the first glass is drawn, dropped with the device.
+    glass: Option<Box<dyn GlassDrawer>>,
 
     width: u32,
     height: u32,
@@ -232,6 +236,7 @@ impl D3D11Renderer {
             direct_composition,
             font_rendering_params,
             invalidate_devices,
+            glass: None,
             width: 1,
             height: 1,
             skip_draws: false,
@@ -339,6 +344,7 @@ impl D3D11Renderer {
             }
 
             self.resources.take();
+            self.glass.take();
             if let Some(devices) = &self.devices {
                 devices.device_context.OMSetRenderTargets(None, None);
                 devices.device_context.ClearState();
@@ -429,6 +435,9 @@ impl D3D11Renderer {
             depth_scale,
         )?;
         self.upload_scene_buffers(scene)?;
+        if !scene.glass.is_empty() {
+            self.with_glass(0.0, |glass, frame| glass.begin_frame(frame))?;
+        }
 
         let annotation = self
             .devices
@@ -489,6 +498,10 @@ impl D3D11Renderer {
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
+                PrimitiveBatch::Glass(range) => {
+                    let depth = quad_depth(quad_cursor, depth_scale);
+                    self.with_glass(depth, |glass, frame| glass.draw(frame, &scene.glass[range]))
+                }
             }
             .with_context(|| {
                 format!(
@@ -505,8 +518,58 @@ impl D3D11Renderer {
                 )
             })?;
         }
+        if !scene.glass.is_empty() {
+            self.with_glass(0.0, |glass, frame| glass.end_frame(frame))?;
+        }
         self.discard_depth_buffer();
         Ok(())
+    }
+
+    /// gitnewton: hands the frame to the glass drawer, then puts back the render
+    /// target and viewport it may have changed.
+    fn with_glass(
+        &mut self,
+        depth: f32,
+        f: impl FnOnce(&mut dyn GlassDrawer, &GlassFrame<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let glass = match &mut self.glass {
+            Some(glass) => glass,
+            empty => empty.insert(create_drawer(&devices.device)?),
+        };
+        let frame = GlassFrame {
+            device: &devices.device,
+            context: &devices.device_context,
+            target: resources
+                .render_target
+                .as_ref()
+                .context("render target missing")?,
+            target_view: resources
+                .render_target_view
+                .as_ref()
+                .context("render target view missing")?,
+            depth_view: resources
+                .depth_stencil_view
+                .as_ref()
+                .context("depth stencil view missing")?,
+            viewport: D3D11_VIEWPORT {
+                MinDepth: depth,
+                MaxDepth: depth,
+                ..resources.viewport
+            },
+        };
+        let result = f(glass.as_mut(), &frame);
+        unsafe {
+            devices.device_context.OMSetRenderTargets(
+                Some(slice::from_ref(&resources.render_target_view)),
+                resources.depth_stencil_view.as_ref(),
+            );
+            devices
+                .device_context
+                .RSSetViewports(Some(slice::from_ref(&resources.viewport)));
+        }
+        result
     }
 
     /// Render `scene` to an offscreen CPU image **without presenting** so
