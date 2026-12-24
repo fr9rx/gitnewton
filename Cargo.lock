@@ -1661,6 +1661,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitnewton-setup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "embed-resource",
+ "windows 0.62.2",
+ "windows-registry",
+]
+
+[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -15,6 +15,8 @@
   - [ ] Part 1: Newton's cradle, springy branches and the click. Built, tested and measured:
         [report](docs/newton-motion.md). Waiting for the owner to try it
   - [ ] Part 2: falling apple, and throwing the tree
+- [x] Installer for one Windows user: `scripts/build-installer.ps1` makes
+      `target/gitnewton-setup.exe`. Not signed, so Windows may warn about it on another PC
 
 ## Later
 
