@@ -71,6 +71,14 @@ pub struct Tip {
     pub text: f32,
 }
 
+/// The place a branch's name takes up, in tree units.
+#[derive(Clone, Copy, Debug)]
+pub struct NameBox {
+    pub branch: usize,
+    pub low: [f64; 2],
+    pub high: [f64; 2],
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Press {
     pointer: [f64; 2],
@@ -106,10 +114,14 @@ pub struct Motion {
     pub calm: bool,
     /// Width covered by the open details on the right.
     pub covered: f64,
+    /// Where the branch names are, once the view has measured them.
+    pub names: Vec<NameBox>,
     view: TreeView,
     goal: TreeView,
     size: Option<[f64; 2]>,
     pointer: Option<[f64; 2]>,
+    /// The pointer is on a commit, whether or not its box is open.
+    on_commit: bool,
     glide: f64,
     press: Option<Press>,
 
@@ -137,10 +149,12 @@ impl Motion {
             tree,
             calm: false,
             covered: 0.0,
+            names: Vec::new(),
             view: start,
             goal: start,
             size: None,
             pointer: None,
+            on_commit: false,
             glide: 0.0,
             press: None,
             target: None,
@@ -242,6 +256,7 @@ impl Motion {
 
     pub fn pointer_left(&mut self) {
         self.pointer = None;
+        self.on_commit = false;
         if !self.dragging() {
             self.hide_soon();
         }
@@ -339,6 +354,12 @@ impl Motion {
                 return Some(Target::Commit(commit));
             }
         }
+        let within = |name: &&NameBox| {
+            (0..2).all(|axis| (name.low[axis]..=name.high[axis]).contains(&at[axis]))
+        };
+        if let Some(name) = self.names.iter().find(within) {
+            return Some(Target::Branch(name.branch));
+        }
         let (branch, _, away) = self.nearest_piece(at, None)?;
         (away <= LINE_HIT).then_some(Target::Branch(branch))
     }
@@ -371,7 +392,9 @@ impl Motion {
 
     fn point_at(&mut self, at: [f64; 2]) {
         let at = self.to_tree(at);
-        match self.hit(at) {
+        let hit = self.hit(at);
+        self.on_commit = matches!(hit, Some(Target::Commit(_)));
+        match hit {
             Some(target) => self.show(target, at),
             None => self.hide_soon(),
         }
@@ -504,8 +527,13 @@ impl Motion {
                 push = (right - zone - x) / zone;
             }
         }
-        let push = push.clamp(-1.0, 1.0);
-        if self.pointer.is_some() && matches!(self.target, Some(Target::Commit(_))) {
+        // Too gentle a push would move less than can be seen and redraw forever.
+        let push = if push.abs() < 0.05 {
+            0.0
+        } else {
+            push.clamp(-1.0, 1.0)
+        };
+        if self.on_commit {
             self.glide = 0.0;
             return false;
         }
@@ -655,26 +683,36 @@ impl Motion {
     /// Where the box belongs: above its point if there is room, never over the point or
     /// the toolbar, and inside the window.
     fn place(&self, anchor: Anchor) -> [f64; 2] {
-        let [width, _] = self.size();
+        let [width, height] = self.size();
         let x = anchor.x * self.view.zoom + self.view.x;
         let y = anchor.y * self.view.zoom + self.view.y;
         let gap = anchor.radius * self.view.zoom + 12.0;
         let left = (x - TIP_WIDTH / 2.0)
             .min(width - TIP_WIDTH - 12.0)
             .max(LEFT + 8.0);
-        let mut top = y - gap - TIP_HEIGHT;
-        let under_bar =
-            top < 14.0 + BAR_HEIGHT + 8.0 && left + TIP_WIDTH > width - 14.0 - BAR_WIDTH - 8.0;
-        if top <= 12.0 || under_bar {
-            top = y + gap;
-        }
+        let beside_bar = left + TIP_WIDTH <= width - 14.0 - BAR_WIDTH - 8.0;
+        let highest = if beside_bar {
+            12.0
+        } else {
+            14.0 + BAR_HEIGHT + 8.0
+        };
+        let lowest = height - TIP_HEIGHT - 12.0;
+        let (above, below) = (y - gap - TIP_HEIGHT, y + gap);
+        let top = if above >= highest {
+            above
+        } else if below <= lowest || y < height / 2.0 {
+            below.min(lowest)
+        } else {
+            // In a low window with a large zoom, closer to the point than usual.
+            highest
+        };
         [left, top]
     }
 
     pub fn tip(&self) -> Option<Tip> {
         let (target, anchor) = (self.shown?, self.anchor?);
         let [x, y, scale] = self.tip;
-        (scale.at > 0.01).then(|| Tip {
+        (scale.at > 0.01).then_some(Tip {
             target,
             x: x.at,
             y: y.at,
@@ -853,6 +891,82 @@ mod tests {
         let before = held.view().x;
         settle(&mut held);
         assert_eq!(held.view().x, before);
+    }
+
+    #[test]
+    fn a_low_window_still_holds_the_box() {
+        for zoom in [0.8, 1.0, 2.0] {
+            for y in (60..470).step_by(7) {
+                for x in [300.0, 450.0, 690.0] {
+                    let mut motion = Motion::new(Arc::new(sample::mockup()));
+                    motion.resize(720.0, 480.0);
+                    motion.view = TreeView {
+                        x: 0.0,
+                        y: 0.0,
+                        zoom,
+                    };
+                    let anchor = Anchor {
+                        x: x / zoom,
+                        y: y as f64 / zoom,
+                        radius: 32.0,
+                    };
+                    let [_, top] = motion.place(anchor);
+                    assert!(
+                        top >= 12.0 && top + TIP_HEIGHT <= 480.0,
+                        "{zoom} {x} {y}: {top}"
+                    );
+                    let covers = (top..top + TIP_HEIGHT).contains(&(y as f64));
+                    assert!(!covers, "covers its point at {zoom} {x} {y}: {top}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_pointer_position_redraws_forever() {
+        for x in (LEFT as i32..1400).step_by(1) {
+            let mut motion = motion();
+            // Empty ground, away from both ends of the history.
+            motion.pointer_moved([x as f64, 845.0]);
+            let before = motion.view().x;
+            let mut last = before;
+            let mut still = 0;
+            for _ in 0..200 {
+                let busy = motion.tick(FRAME);
+                let now = motion.view().x;
+                still = if busy && now == last { still + 1 } else { 0 };
+                last = now;
+            }
+            assert!(still < 20, "frames without movement at {x}");
+        }
+    }
+
+    #[test]
+    fn a_clicked_commit_stays_closed_and_still() {
+        let mut motion = motion();
+        // The newest commit of main lies in the right-hand zone.
+        let at = window_position(&motion, 23);
+        motion.covered = 200.0;
+        motion.pointer_moved(at);
+        settle(&mut motion);
+        let before = motion.view();
+        motion.pressed(at);
+        assert_eq!(motion.released(), Click::Open(23));
+        settle(&mut motion);
+        assert!(motion.tip().is_none());
+        assert_eq!(motion.view(), before);
+    }
+
+    #[test]
+    fn a_branch_name_works_like_its_line() {
+        let mut motion = motion();
+        motion.names = vec![NameBox {
+            branch: 5,
+            low: [1100.0, 150.0],
+            high: [1200.0, 175.0],
+        }];
+        assert_eq!(motion.hit([1150.0, 160.0]), Some(Target::Branch(5)));
+        assert_eq!(motion.hit([1150.0, 200.0]), None);
     }
 
     #[test]

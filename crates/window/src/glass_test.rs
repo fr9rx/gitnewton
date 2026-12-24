@@ -9,9 +9,10 @@ use gitnewton_core::{
 };
 use gitnewton_glass::{PanelStyle, paint_panel};
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollEvent, SharedString,
-    UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, rgba, uniform_list,
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
+    ScrollEvent, SharedString, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px,
+    rgb, rgba, uniform_list,
 };
 
 use crate::{
@@ -53,6 +54,8 @@ pub struct GlassTest {
     diff_scroll: UniformListScrollHandle,
 
     bench: Option<Bench>,
+    /// Receives keys. Set when the window is first drawn.
+    focus: Option<FocusHandle>,
 }
 
 impl GlassTest {
@@ -77,6 +80,7 @@ impl GlassTest {
             diff: Arc::new(sample::diff(options.diff_lines)),
             diff_scroll: UniformListScrollHandle::new(),
             bench: options.bench,
+            focus: None,
         };
         if shows_diff {
             this.open(tree.commits.len() - 1);
@@ -490,6 +494,13 @@ impl GlassTest {
             .flex_col()
             .rounded(px(22.0))
             .bg(solid())
+            .shadow(vec![BoxShadow {
+                color: gpui::black().opacity(0.45),
+                offset: point(px(0.0), px(14.0)),
+                blur_radius: px(20.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
             .occlude()
             .child(
                 div()
@@ -577,6 +588,12 @@ impl Render for GlassTest {
         let size = window.viewport_size();
         let (width, height) = (f32::from(size.width) as f64, f32::from(size.height) as f64);
         self.motion.resize(width, height);
+        if self.focus.is_none() {
+            self.motion.names = self.picture.names(window);
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            self.focus = Some(focus);
+        }
         self.advance(window, cx);
         self.show(width, cx)
     }
@@ -590,6 +607,15 @@ impl GlassTest {
             .size_full()
             .relative()
             .overflow_hidden()
+            .when_some(self.focus.as_ref(), |window, focus| {
+                window.track_focus(focus)
+            })
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close();
+                    cx.notify();
+                }
+            }))
             .bg(background())
             .font_family(SANS)
             .text_size(px(16.0))

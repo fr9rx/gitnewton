@@ -3,7 +3,7 @@
 //! Every picture is also saved to `target/images/`, to look at or compare with the mockup.
 //! `cargo test --release --test images`
 
-use std::{cell::RefCell, path::PathBuf, process::exit, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, process::exit, rc::Rc, time::Duration};
 
 use anyhow::{Result, ensure};
 use gitnewton::{
@@ -12,7 +12,8 @@ use gitnewton::{
 };
 use gitnewton_core::sample;
 use gpui::{
-    AnyWindowHandle, App, Bounds, Entity, WindowBounds, WindowOptions, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Entity, QuitMode, WindowBounds, WindowOptions, point, prelude::*,
+    px, size,
 };
 use image::{RgbaImage, imageops};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -31,18 +32,20 @@ const FRAME: f32 = 1.0 / 60.0;
 const START: usize = 14;
 
 fn main() {
-    let failed = Rc::new(RefCell::new(0));
+    // Starts at one for the run itself, so a run that ends early counts as failed.
+    let failed = Rc::new(RefCell::new(1));
     let count = failed.clone();
     gpui_platform::application().run(move |cx: &mut App| {
+        // Between two tests no window is open.
+        cx.set_quit_mode(QuitMode::Explicit);
         gitnewton::init(cx).unwrap();
         cx.spawn(async move |cx| {
-            let tests: [(&str, fn(&mut Stage, &mut App) -> Result<()>); 8] = [
+            let tests: [(&str, fn(&mut Stage, &mut App) -> Result<()>); 7] = [
                 ("rest", rest),
                 ("branch_light", branch_light),
                 ("commit_light", commit_light),
                 ("reduced_motion", reduced_motion),
                 ("panel_blurs_and_bends", panel_blurs_and_bends),
-                ("sizes", sizes),
                 ("long_history", long_history),
                 ("diff", diff),
             ];
@@ -74,6 +77,7 @@ fn main() {
                     *count.borrow_mut() += 1;
                 }
             }
+            *count.borrow_mut() -= 1;
             cx.update(|cx| cx.quit());
         })
         .detach();
@@ -83,7 +87,7 @@ fn main() {
     }
 }
 
-/// Minimises and restores the window and moves it between display scales, the way
+/// Resizes the window, minimises and restores it, and moves it between display scales, the way
 /// Windows tells it to. Not inside an update, because the messages reach the app at once.
 async fn window_changes(cx: &mut gpui::AsyncApp) -> Result<()> {
     let mut stage = Stage::open(None, cx).await?;
@@ -96,6 +100,24 @@ async fn window_changes(cx: &mut gpui::AsyncApp) -> Result<()> {
             }
         })
     })?;
+    for (width, height) in [(720.0, 480.0), (1200.0, 560.0), (900.0, 600.0)] {
+        cx.update(|cx| {
+            stage.window.update(cx, |_, window, _| {
+                window.resize(size(px(width), px(height)));
+            })
+        })?;
+        // Windows resizes the window a moment later.
+        cx.background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
+        let name = format!("size_{width}x{height}");
+        let picture = cx.update(|cx| stage.picture(&name, cx))?;
+        let shown = picture.image.width() as f32 / picture.scale;
+        ensure!(
+            (shown - width).abs() < 24.0,
+            "{shown} wide instead of {width}"
+        );
+    }
     for dpi in [144u32, 96, 192, 120] {
         let mut place = RECT {
             left: 0,
@@ -449,17 +471,6 @@ fn panel_blurs_and_bends(stage: &mut Stage, cx: &mut App) -> Result<()> {
     );
     let rim = picture.at(120.0, 14.5)[1] - picture.at(120.0, 24.0)[1];
     ensure!(rim > 25.0, "the top edge catches light: {rim}");
-    Ok(())
-}
-
-fn sizes(stage: &mut Stage, cx: &mut App) -> Result<()> {
-    for (width, height) in [(720.0, 480.0), (1800.0, 900.0), (WIDTH, HEIGHT)] {
-        stage.window.update(cx, |_, window, cx| {
-            window.resize(size(px(width), px(height)));
-            window.bounds_changed(cx);
-        })?;
-        stage.picture(&format!("size_{width}x{height}"), cx)?;
-    }
     Ok(())
 }
 

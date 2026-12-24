@@ -5,10 +5,11 @@ use std::sync::Arc;
 use gitnewton_core::tree::Tree;
 use gitnewton_glass::{Disc, TreeLight, TreeShape, TreeView, Tube, paint_tree};
 use gpui::{
-    App, Bounds, FontWeight, Pixels, SharedString, TextAlign, TextRun, Window, font, point, px, rgb,
+    App, Bounds, FontWeight, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, font,
+    point, px, rgb,
 };
 
-use crate::{SANS, ink};
+use crate::{SANS, ink, motion::NameBox};
 
 /// Text that belongs to a place in the tree.
 struct Label {
@@ -80,6 +81,45 @@ impl TreePicture {
             labels,
         }
     }
+
+    /// Measures where the branch names are, for pointing at them.
+    pub fn names(&self, window: &Window) -> Vec<NameBox> {
+        let names = self.labels.iter().filter(|label| label.color.is_some());
+        names
+            .map(|label| {
+                let line = label.shape(1.0, 1.0, window);
+                let [x, y] = label.at.map(f64::from);
+                NameBox {
+                    branch: label.branch,
+                    low: [x, y - f32::from(line.ascent) as f64],
+                    high: [
+                        x + f32::from(line.width) as f64,
+                        y + f32::from(line.descent) as f64,
+                    ],
+                }
+            })
+            .collect()
+    }
+}
+
+impl Label {
+    fn shape(&self, zoom: f32, opacity: f32, window: &Window) -> ShapedLine {
+        let color = self.color.map_or(ink(), rgb);
+        let run = TextRun {
+            len: self.text.len(),
+            font: gpui::Font {
+                weight: self.weight,
+                ..font(SANS)
+            },
+            color: gpui::Hsla::from(color).opacity(opacity),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(self.text.clone(), px(self.size * zoom), &[run], None)
+    }
 }
 
 /// One frame of the tree.
@@ -107,22 +147,8 @@ impl TreeFrame {
             if !(-600.0..right).contains(&x) || !(-20.0..bottom + 40.0).contains(&y) {
                 continue;
             }
-            let color = label.color.map_or(ink(), rgb);
-            let run = TextRun {
-                len: label.text.len(),
-                font: gpui::Font {
-                    weight: label.weight,
-                    ..font(SANS)
-                },
-                color: gpui::Hsla::from(color).opacity((self.name_opacity)(label.branch)),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let size = px(label.size * text_zoom as f32);
-            let line = window
-                .text_system()
-                .shape_line(label.text.clone(), size, &[run], None);
+            let opacity = (self.name_opacity)(label.branch);
+            let line = label.shape(text_zoom as f32, opacity, window);
             let start = point(px(x), px(y));
             let height = line.ascent + line.descent;
             let top_left = start - point(px(0.0), line.ascent);

@@ -120,7 +120,7 @@ impl Bench {
         match self.scene {
             Scene::Glide => {
                 // Two seconds towards the older side, then two towards the newer one.
-                let x = if (time / 2.0) as u64 % 2 == 0 {
+                let x = if ((time / 2.0) as u64).is_multiple_of(2) {
                     LEFT + 2.0
                 } else {
                     size[0] - 2.0
@@ -136,7 +136,8 @@ impl Bench {
             }
             Scene::Zoom => {
                 let at = [(LEFT + size[0]) / 2.0, size[1] / 2.0];
-                motion.wheel(at, if time as u64 % 2 == 0 { 14.0 } else { -14.0 });
+                let out = (time as u64).is_multiple_of(2);
+                motion.wheel(at, if out { 14.0 } else { -14.0 });
             }
             Scene::Diff => {}
         }

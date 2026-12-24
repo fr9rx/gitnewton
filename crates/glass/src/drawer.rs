@@ -457,7 +457,7 @@ impl Drawer {
             pad: [0.0; 2],
         };
         for (from, to, direction) in [
-            (&*backdrop, sideways, [1.0, 0.0]),
+            (backdrop, sideways, [1.0, 0.0]),
             (sideways, finished, [0.0, 1.0]),
         ] {
             gpu::write(context, constants, &[PanelPass { direction, ..pass }])?;
