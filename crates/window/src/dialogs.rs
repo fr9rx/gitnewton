@@ -43,6 +43,7 @@ impl Workspace {
             } => self.push_where(branch, own_name, followed, cx),
             Dialog::Delete(plan) => self.delete(plan, cx),
             Dialog::ForcePush(plan) => self.force(plan, cx),
+            Dialog::Quit => self.quit(cx),
         };
         Some(
             div()
@@ -212,6 +213,28 @@ impl Workspace {
     }
 
     // ---- what can lose work
+
+    fn quit(&self, cx: &mut Context<Self>) -> Div {
+        plate(520.0)
+            .child(title("Close without sending?"))
+            .child(div().mt(px(6.0)).child(
+                "You have written something on pull requests that is not sent. It is lost when the app closes.",
+            ))
+            .child(
+                div()
+                    .mt(px(18.0))
+                    .flex()
+                    .justify_end()
+                    .gap(px(10.0))
+                    .child(self.cancel_button(cx))
+                    .child(button(
+                        "quit",
+                        "Close anyway",
+                        Tone::Danger,
+                        Some(Box::new(|_, window, _| window.remove_window())),
+                    )),
+            )
+    }
 
     fn discard(&self, plan: &Discard, lines: &Arc<Vec<Line>>, cx: &mut Context<Self>) -> Div {
         let deleted = plan.files.iter().filter(|file| file.deletes).count();

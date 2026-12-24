@@ -85,7 +85,7 @@ impl Cancel {
     }
 
     /// Takes over a process that just started. Stops it at once if it is too late.
-    fn attach(&self, child: &Child) {
+    pub(crate) fn attach(&self, child: &Child) {
         let job = job::Job::with(child);
         let mut running = self.0.lock().unwrap();
         if running.cancelled {
@@ -94,7 +94,7 @@ impl Cancel {
         running.job = Some(job);
     }
 
-    fn detach(&self) {
+    pub(crate) fn detach(&self) {
         self.0.lock().unwrap().job = None;
     }
 }
@@ -333,15 +333,15 @@ impl Call<'_> {
     }
 }
 
-/// Reads one of Git's streams on its own thread.
-struct Reader {
+/// Reads one of a program's streams on its own thread.
+pub(crate) struct Reader {
     text: Arc<Mutex<Vec<u8>>>,
     done: mpsc::Receiver<()>,
 }
 
 impl Reader {
     /// Stops soon after `limit`. Git then can't write any more and ends, too.
-    fn start(stream: Option<impl Read + Send + 'static>, limit: usize) -> Self {
+    pub(crate) fn start(stream: Option<impl Read + Send + 'static>, limit: usize) -> Self {
         let text = Arc::new(Mutex::new(Vec::new()));
         let (tell, done) = mpsc::channel();
         if let Some(mut stream) = stream {
@@ -363,7 +363,7 @@ impl Reader {
     }
 
     /// What arrived, and whether that is everything. Call it when the program has ended.
-    fn finish(self, patience: Duration) -> (Vec<u8>, bool) {
+    pub(crate) fn finish(self, patience: Duration) -> (Vec<u8>, bool) {
         let whole = self.done.recv_timeout(patience).is_ok();
         (std::mem::take(&mut *self.text.lock().unwrap()), whole)
     }
@@ -386,14 +386,14 @@ pub fn lossy(bytes: &[u8]) -> String {
 }
 
 #[cfg(windows)]
-fn without_console(command: &mut Command) {
+pub(crate) fn without_console(command: &mut Command) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn without_console(_: &mut Command) {}
+pub(crate) fn without_console(_: &mut Command) {}
 
 /// `git.exe` starts other programs, which would outlive it. A job stops all of them.
 #[cfg(windows)]

@@ -24,7 +24,8 @@ v1 is steps 0 to 4. Do one step per session. At the end of a step, check it, upd
    glass".
 1. **Local Git.** Branch tree, changed files, diffs, stage and unstage, commit, create and
    switch branches, fetch, pull, push, and the three risky actions below.
-2. **Pull requests.** List, diff, comment, approve, merge.
+2. **Pull requests.** List, diff, comment, approve, merge. Widened by the owner on 2026-12-24:
+   it should do the website's job for pull requests, old and new ones included.
 3. **Issues and notifications.** One inbox of what needs attention.
 4. **CI.** GitHub Actions runs, failed logs, rerun.
 5. **TUI** (after v1).

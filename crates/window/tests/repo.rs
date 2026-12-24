@@ -38,6 +38,8 @@ fn main() {
     unsafe {
         std::env::set_var("GIT_CONFIG_GLOBAL", &config);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // Pull requests have their own test, and this one must not reach GitHub.
+        std::env::set_var("GITNEWTON_GH", folder.join("no-gh"));
     }
 
     let passed = Rc::new(Cell::new(false));
@@ -520,7 +522,7 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     user.rests(cx).await?;
 
     // The menu of another branch, and deleting it.
-    user.clicks(|_, _| (208.0, 295.0), cx)?;
+    user.clicks(|_, _| (208.0, 341.0), cx)?;
     user.sees(
         cx,
         "the menu",

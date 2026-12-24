@@ -31,6 +31,11 @@ enum Row {
 
 impl Workspace {
     fn panel_frame(&self, width: f64, cx: &mut Context<Self>) -> Div {
+        self.panel_frame_with(width, None, cx)
+    }
+
+    /// `behind` is drawn before the panel's own buttons, so they stay on top.
+    fn panel_frame_with(&self, width: f64, behind: Option<Div>, cx: &mut Context<Self>) -> Div {
         let panel = self.panel_width(width) as f32;
         let hidden = (1.0 - self.slid).powi(3);
         div()
@@ -46,6 +51,7 @@ impl Workspace {
             .bg(solid())
             .shadow(shadow())
             .occlude()
+            .children(behind)
             .child(
                 quiet_button(
                     "wide",
@@ -63,6 +69,24 @@ impl Workspace {
                 this.close_panel();
                 cx.notify();
             })))
+    }
+
+    // ---- pull requests
+
+    pub(crate) fn pulls_panel(&self, width: f64, cx: &mut Context<Self>) -> impl IntoElement {
+        let room = self.panel_width(width) as f32 - 40.0;
+        if let Some(pulls) = &self.pulls {
+            pulls.update(cx, |pulls, _| pulls.room = room);
+        }
+        // Behind the panel's own buttons, but in front of nothing else.
+        let content = self.pulls.clone().map(|pulls| {
+            div()
+                .absolute()
+                .inset_0()
+                .p(px(20.0))
+                .child(div().size_full().child(pulls))
+        });
+        self.panel_frame_with(width, content, cx)
     }
 
     // ---- a commit

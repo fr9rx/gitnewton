@@ -31,6 +31,7 @@ use crate::{
     intro::Intro,
     motion::{Click, LEFT, Motion, Target},
     parts::DIFF_LINE,
+    pulls::{Pulls, PullsEvent},
     sound,
     tree_view::{Names, TreePicture},
 };
@@ -79,6 +80,8 @@ pub enum Panel {
     Commit,
     /// The changes that are not committed.
     Changes,
+    /// Pull requests on GitHub.
+    Pulls,
 }
 
 /// What the diff at the bottom of the panel shows.
@@ -115,6 +118,8 @@ pub enum Dialog {
     },
     Delete(DeleteBranch),
     ForcePush(ForcePush),
+    /// The window should close, but there are comments that are not sent.
+    Quit,
 }
 
 pub struct Notice {
@@ -130,14 +135,14 @@ pub struct Busy {
 
 /// The number and kind of the last thing that was started, so late answers are ignored.
 #[derive(Default)]
-struct Latest {
-    number: u64,
+pub(crate) struct Latest {
+    pub(crate) number: u64,
     cancel: Cancel,
 }
 
 impl Latest {
     /// Stops what was running and returns the number and the stop button of the next one.
-    fn next(&mut self) -> (u64, Cancel) {
+    pub(crate) fn next(&mut self) -> (u64, Cancel) {
         self.cancel.cancel();
         self.number += 1;
         self.cancel = Cancel::default();
@@ -199,6 +204,10 @@ pub struct Workspace {
     pub sound_on: bool,
     pub message: Option<Entity<Field>>,
     pub name: Option<Entity<Field>>,
+    /// The pull requests of the open repo. None when it has no remote.
+    pub pulls: Option<Entity<Pulls>>,
+    /// The ones of every repo that was open, so comments that are not sent yet stay.
+    all_pulls: HashMap<PathBuf, (Entity<Pulls>, Subscription)>,
 
     bench: Option<Bench>,
     /// The opening screen, until it is over.
@@ -259,6 +268,8 @@ impl Workspace {
             sound_file: options.sound_file,
             message: None,
             name: None,
+            pulls: None,
+            all_pulls: HashMap::new(),
             bench: options.bench,
             intro: options.intro.then(|| Intro::new(calm)),
             focus: None,
@@ -289,6 +300,12 @@ impl Workspace {
         focus.focus(window, cx);
         self.focus = Some(focus);
 
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let may_close = view.update(cx, |this, cx| this.may_close(cx));
+            may_close.unwrap_or(true)
+        });
+
         let message = cx.new(|cx| Field::new("What did you change?", 3, cx));
         let name = cx.new(|cx| Field::new("Name of the branch", 1, cx));
         self.subscriptions = vec![
@@ -308,6 +325,7 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() && !this.loading {
                     this.refresh(cx);
+                    this.refresh_pulls(true, cx);
                 }
             }),
         ];
@@ -369,6 +387,7 @@ impl Workspace {
                         if let Some(message) = this.message.clone() {
                             message.update(cx, |field, cx| field.clear(cx));
                         }
+                        this.connect_pulls(cx);
                     }
                     Err(error) => {
                         this.failed = Some(error.message.clone());
@@ -383,6 +402,76 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Whether the window can close now. Asks first when comments would be lost.
+    pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut all = self.all_pulls.values();
+        let loses = all.any(|(pulls, _)| pulls.read(cx).has_unsent(cx));
+        if loses {
+            self.show_dialog(Some(Dialog::Quit));
+            cx.notify();
+        }
+        !loses
+    }
+
+    // ---- pull requests
+
+    /// Finds the pull requests of the repo that was just opened.
+    fn connect_pulls(&mut self, cx: &mut Context<Self>) {
+        self.pulls = None;
+        let Some(open) = &self.open else { return };
+        if open.snapshot.remotes.is_empty() {
+            return;
+        }
+        let folder = open.repo.folder().to_owned();
+        let (pulls, _) = self.all_pulls.entry(folder.clone()).or_insert_with(|| {
+            let pulls = cx.new(|cx| Pulls::new(folder, cx));
+            let listens = cx.subscribe(&pulls, |this, pulls, event, cx| {
+                // The user may have opened another repo in the meantime.
+                if this.pulls.as_ref() != Some(&pulls) {
+                    return;
+                }
+                match event {
+                    // So the tree shows it, too.
+                    PullsEvent::Merged | PullsEvent::BranchDeleted if this.busy.is_none() => {
+                        this.fetch(cx);
+                    }
+                    PullsEvent::Merged | PullsEvent::BranchDeleted => {}
+                    PullsEvent::WantsNew => {
+                        let head = this.current().map(|branch| branch.name.clone());
+                        pulls.update(cx, |pulls, cx| pulls.ask_new(head, cx));
+                    }
+                }
+            });
+            (pulls, listens)
+        });
+        let pulls = pulls.clone();
+        pulls.update(cx, |pulls, cx| pulls.refresh(false, cx));
+        self.pulls = Some(pulls);
+    }
+
+    fn refresh_pulls(&mut self, only_stale: bool, cx: &mut Context<Self>) {
+        if self.pulls.is_none() {
+            // A remote may have been added since.
+            self.connect_pulls(cx);
+        } else if let Some(pulls) = &self.pulls {
+            pulls.update(cx, |pulls, cx| pulls.refresh(only_stale, cx));
+        }
+    }
+
+    pub fn open_pulls(&mut self, cx: &mut Context<Self>) {
+        if self.pulls.is_none() {
+            self.connect_pulls(cx);
+        }
+        if self.pulls.is_none() {
+            self.show_done("This repo has no remote, so it has no pull requests", cx);
+            return;
+        }
+        self.panel = Some(Panel::Pulls);
+        self.panel_open = true;
+        self.wide = true;
+        cx.notify();
     }
 
     fn remember(&mut self, folder: &Path) {
@@ -1394,11 +1483,24 @@ impl Workspace {
                 if self.dialog.is_some() {
                     self.close_dialog(window, cx);
                 } else if self.notice.take().is_none() {
-                    self.close_panel();
+                    let pulls = self.pulls.clone();
+                    let pulls =
+                        pulls.filter(|_| self.panel_open && self.panel == Some(Panel::Pulls));
+                    let stepped =
+                        pulls.is_some_and(|pulls| pulls.update(cx, |p, cx| p.step_back(cx)));
+                    if !stepped {
+                        self.close_panel();
+                    } else if let Some(focus) = self.focus.clone() {
+                        // The field that had the keyboard may be gone.
+                        focus.focus(window, cx);
+                    }
                 }
                 cx.notify();
             }
-            "f5" => self.refresh(cx),
+            "f5" => {
+                self.refresh(cx);
+                self.refresh_pulls(false, cx);
+            }
             "o" if control => self.pick_folder(window, cx),
             _ => {}
         }

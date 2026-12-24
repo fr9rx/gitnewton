@@ -5,9 +5,9 @@ use std::sync::Arc;
 use gitnewton_core::{git::Cancel, layout::track, read::Kind};
 use gitnewton_glass::PanelStyle;
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, FontWeight, IntoElement, MouseButton, PathBuilder,
-    Pixels, Render, SharedString, Window, canvas, div, point, prelude::*, px, rgb, rgba,
-    uniform_list,
+    AnyElement, App, Bounds, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
+    PathBuilder, Pixels, Render, SharedString, Window, canvas, div, point, prelude::*, px, rgb,
+    rgba, uniform_list,
 };
 
 use crate::{
@@ -36,6 +36,12 @@ impl Render for Workspace {
         let has_tree = !self.motion.tree.commits.is_empty();
         let has_repo = self.open.is_some() || self.is_sample();
         let panel = self.panel.filter(|_| self.slid > 0.0);
+        if panel != Some(Panel::Pulls)
+            && let (Some(pulls), Some(focus)) = (&self.pulls, &self.focus)
+            && pulls.read(cx).has_keyboard(window, cx)
+        {
+            focus.clone().focus(window, cx);
+        }
         let window = div()
             .size_full()
             .relative()
@@ -61,12 +67,13 @@ impl Render for Workspace {
                 window
                     .child(self.sidebar(cx))
                     .child(toolbar)
-                    .children(self.motion.tip().map(|tip| self.tip(tip)))
+                    .children(self.motion.tip().map(|tip| self.tip(tip, cx)))
             })
             .when(!has_repo, |window| window.child(self.welcome(cx)))
             .children(panel.map(|panel| match panel {
                 Panel::Commit => self.commit_panel(width, height, cx).into_any_element(),
                 Panel::Changes => self.changes_panel(width, height, cx).into_any_element(),
+                Panel::Pulls => self.pulls_panel(width, cx).into_any_element(),
             }))
             .children(self.dialog(cx))
             .children(self.message_box(cx))
@@ -290,6 +297,38 @@ impl Workspace {
                         div().text_size(px(14.0)).text_color(soft()).child("none")
                     }),
             )
+            .children(self.pulls.as_ref().map(|pulls| {
+                let picked = self.panel_open && self.panel == Some(Panel::Pulls);
+                let count = pulls.read(cx).open_count;
+                div()
+                    .id("pull requests")
+                    .mt(px(2.0))
+                    .h(px(44.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded(px(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .when(picked, |row| row.bg(rgba(0xffffff21)))
+                    .hover(|row| row.bg(rgba(0xffffff21)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.panel_open && this.panel == Some(Panel::Pulls) {
+                            this.close_panel();
+                            cx.notify();
+                        } else {
+                            this.open_pulls(cx);
+                        }
+                    }))
+                    .child("Pull requests")
+                    .children(count.map(|count| {
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(soft())
+                            .child(format!("{count} open"))
+                    }))
+            }))
             .child(
                 div()
                     .mt(px(12.0))
@@ -553,7 +592,7 @@ impl Workspace {
 
     // ---- hover box
 
-    fn tip(&self, tip: Tip) -> impl IntoElement {
+    fn tip(&self, tip: Tip, cx: &App) -> impl IntoElement + use<> {
         let wrapped = || {
             div()
                 .mt(px(4.0))
@@ -618,11 +657,15 @@ impl Workspace {
                         .into_any_element(),
                     div().flex_1().into_any_element(),
                 ];
-                if branch.pull_request.is_empty() {
-                    lines.push(last().child(branch.status.clone()).into_any_element());
-                } else {
+                let pull_request = match &self.pulls {
+                    Some(pulls) => pulls.read(cx).of_branch(&branch.name),
+                    None => Some(branch.pull_request.clone()).filter(|text| !text.is_empty()),
+                };
+                if let Some(pull_request) = pull_request {
                     lines.insert(2, line().child(branch.status.clone()).into_any_element());
-                    lines.push(last().child(branch.pull_request.clone()).into_any_element());
+                    lines.push(last().child(pull_request).into_any_element());
+                } else {
+                    lines.push(last().child(branch.status.clone()).into_any_element());
                 }
                 lines
             }

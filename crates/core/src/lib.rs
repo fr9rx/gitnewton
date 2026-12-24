@@ -4,8 +4,11 @@
 
 pub mod act;
 pub mod diff;
+pub mod gh;
 pub mod git;
 pub mod layout;
+pub mod markdown;
+pub mod pulls;
 pub mod read;
 pub mod recent;
 pub mod sample;

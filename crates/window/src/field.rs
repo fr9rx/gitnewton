@@ -146,6 +146,13 @@ impl Field {
         cx.notify();
     }
 
+    /// Replaces everything, with the cursor at the end.
+    pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.clear(cx);
+        self.text = text.into().replace("\r\n", "\n").into();
+        self.selected = self.text.len()..self.text.len();
+    }
+
     fn cursor(&self) -> usize {
         if self.reversed {
             self.selected.start

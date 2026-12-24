@@ -8,7 +8,8 @@
         branches and commits
   - [ ] Step 1: local Git and the branch tree. Built, tested and measured:
         [report](docs/step-1-local-git.md). Waiting for the owner to try it
-  - [ ] Step 2: pull requests
+  - [ ] Step 2: pull requests. Built and tested:
+        [report](docs/step-2-pull-requests.md). Waiting for the owner to try it
   - [ ] Step 3: issues and notifications
   - [ ] Step 4: CI
 - Newton motion: [spec](specs/newton-motion.md)
