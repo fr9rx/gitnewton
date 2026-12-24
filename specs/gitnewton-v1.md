@@ -142,6 +142,8 @@ otherwise, this wins:
   sizes are constants at the top of `crates/glass/src/drawer.rs`.
 - Pointing at a branch gives its line the branch's colour and a little more width, and dims the
   others. Pointing at a commit makes it grow a little, with a soft halo.
+- A short branch name is centered on the branch's first point. A long one goes in the middle
+  between the first two points, or on the first when there is only one.
 - The Newton effect needs glass, so it is gone from the tree. The last version with it is
   commit `948ec16`.
 - The owner is still tuning the looks. Step 1 starts after they approve.

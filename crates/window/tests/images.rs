@@ -360,6 +360,12 @@ fn rest(stage: &mut Stage, cx: &mut App) -> Result<()> {
         picture.difference(&again) == 0.0,
         "the same frame looks the same twice"
     );
+    // The start of the history, with short and long names.
+    stage.view.update(cx, |view, _| view.motion.go_to(1));
+    stage.pass(120, cx)?;
+    stage.view.update(cx, |view, _| view.motion.pointer_left());
+    stage.pass(120, cx)?;
+    stage.picture("names", cx)?;
     // Where the mockup goes when this branch is clicked in its sidebar, for comparing.
     stage.view.update(cx, |view, _| view.motion.go_to(5));
     stage.pass(120, cx)?;
