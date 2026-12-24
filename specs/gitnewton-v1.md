@@ -215,7 +215,7 @@ the core crate works it out:
 - Moving between points moves the box smoothly, without flicker. The box never covers the
   point it describes and stays inside the window.
 - Clicking a commit opens its changes.
-- Drag to move, scroll to zoom.
+- Drag to move, scroll to zoom. Dragging a commit pulls it instead: see `newton-motion.md`.
 - Long histories load as you move.
 - With Windows' reduced-motion setting on, boxes appear without movement.
 

@@ -15,6 +15,8 @@ pub enum Scene {
     Zoom,
     /// Scroll the long diff.
     Diff,
+    /// Play the cradle, then pull a commit and let go, over and over.
+    Newton,
     /// The opening screen, from the first frame.
     Intro,
 }
@@ -26,6 +28,7 @@ impl Scene {
             "hover" => Self::Hover,
             "zoom" => Self::Zoom,
             "diff" => Self::Diff,
+            "newton" => Self::Newton,
             "intro" => Self::Intro,
             _ => return None,
         })
@@ -141,6 +144,27 @@ impl Bench {
                 let at = [(LEFT + size[0]) / 2.0, size[1] / 2.0];
                 let out = (time as u64).is_multiple_of(2);
                 motion.wheel(at, if out { 14.0 } else { -14.0 });
+            }
+            Scene::Newton => {
+                let Some(last) = motion.tree.commits.len().checked_sub(1) else {
+                    return;
+                };
+                let part = time % 3.0;
+                if part < 1.0 {
+                    if motion.newton.rests() {
+                        motion.hit(last, true);
+                    }
+                } else if part < 1.8 {
+                    let [x, y] = motion.window_position(last);
+                    if !motion.dragging() {
+                        motion.pressed([x, y]);
+                    }
+                    let turn = part * 7.0;
+                    motion.pointer_moved([x - 90.0 * turn.sin().abs(), y + 120.0 * turn.cos()]);
+                } else if motion.dragging() {
+                    motion.released();
+                    motion.pointer_left();
+                }
             }
             Scene::Diff | Scene::Intro => {}
         }

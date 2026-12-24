@@ -31,6 +31,7 @@ use crate::{
     intro::Intro,
     motion::{Click, LEFT, Motion, Target},
     parts::DIFF_LINE,
+    sound,
     tree_view::{Names, TreePicture},
 };
 
@@ -52,6 +53,15 @@ pub struct Options {
     pub intro: bool,
     /// Where the recent repos are kept. None keeps nothing.
     pub recent_file: Option<PathBuf>,
+    /// Where the choice to have sound is kept. None is silent, without a button for it.
+    pub sound_file: Option<PathBuf>,
+}
+
+/// A hit on the cradle that waits until the tree shows what Git did.
+struct Hit {
+    /// The branch that was pushed, or none for a new commit.
+    pushed: Option<String>,
+    goes_through: bool,
 }
 
 /// An open repo and its latest state.
@@ -182,6 +192,11 @@ pub struct Workspace {
     asked: u64,
     pub notice: Option<Notice>,
     pub busy: Option<Busy>,
+    /// The branch that is being pushed.
+    pushing: Option<String>,
+    hit: Option<Hit>,
+    sound_file: Option<PathBuf>,
+    pub sound_on: bool,
     pub message: Option<Entity<Field>>,
     pub name: Option<Entity<Field>>,
 
@@ -238,6 +253,10 @@ impl Workspace {
             asked: 0,
             notice: None,
             busy: None,
+            pushing: None,
+            hit: None,
+            sound_on: options.sound_file.as_deref().is_some_and(sound::is_on),
+            sound_file: options.sound_file,
             message: None,
             name: None,
             bench: options.bench,
@@ -339,6 +358,7 @@ impl Workspace {
                         this.panel = None;
                         this.messages.clear();
                         this.files.clear();
+                        this.hit = None;
                         this.open = Some(Open {
                             repo,
                             snapshot: state.snapshot,
@@ -425,7 +445,10 @@ impl Workspace {
                         }
                         this.apply(state, cx);
                     }
-                    Err(error) => this.show_error(error, cx),
+                    Err(error) => {
+                        this.hit = None;
+                        this.show_error(error, cx);
+                    }
                 }
             })
             .ok();
@@ -455,8 +478,27 @@ impl Workspace {
                 .spawn(async move { drop((old, old_tree, old_picture)) })
                 .detach();
         }
+        self.play_hit();
         self.update_shown_change(cx);
         cx.notify();
+    }
+
+    /// Plays the cradle for what Git just did, now that the tree shows it.
+    fn play_hit(&mut self) {
+        let (Some(hit), Some(open)) = (self.hit.take(), &self.open) else {
+            return;
+        };
+        let commit = match &hit.pushed {
+            None => self.motion.tree.here(),
+            Some(name) => {
+                let mut branches = open.branches.iter();
+                let branch = branches.find(|branch| !branch.remote && branch.name == *name);
+                branch.and_then(|branch| branch.commit)
+            }
+        };
+        if let Some(commit) = commit {
+            self.motion.hit(commit, hit.goes_through);
+        }
     }
 
     fn set_tree(&mut self, tree: Arc<Tree>, picture: Arc<TreePicture>, keep_place: bool) {
@@ -507,6 +549,7 @@ impl Workspace {
         }
         let Some(open) = &self.open else { return };
         let repo = open.repo.clone();
+        let folder = repo.folder().to_owned();
         self.notice = None;
         self.busy = Some(Busy {
             what: what.into(),
@@ -518,9 +561,24 @@ impl Workspace {
             let answer = work.await;
             this.update(cx, |this, cx| {
                 this.busy = None;
+                let cancelled =
+                    matches!(&answer, Err(error) if error.problem == Problem::Cancelled);
+                if let Some(pushed) = this.pushing.take()
+                    && !cancelled
+                {
+                    this.hit = Some(Hit {
+                        pushed: Some(pushed),
+                        goes_through: answer.is_ok(),
+                    });
+                }
                 match answer {
                     Ok(()) => then(this, cx),
                     Err(error) => this.show_error(error, cx),
+                }
+                // The cradle is for the repo it happened in, and only right away.
+                let open = this.open.as_ref();
+                if this.loading || open.is_none_or(|open| open.repo.folder() != folder) {
+                    this.hit = None;
                 }
                 // Also after a failure: it may have done a part.
                 this.refresh(cx);
@@ -708,6 +766,10 @@ impl Workspace {
             move |repo| repo.commit(&message, &stop),
             move |this, cx| {
                 field.update(cx, |field, cx| field.clear(cx));
+                this.hit = Some(Hit {
+                    pushed: None,
+                    goes_through: true,
+                });
                 this.show_done("Committed", cx);
             },
             cx,
@@ -763,6 +825,11 @@ impl Workspace {
 
     pub(crate) fn push_to(&mut self, branch: Local, to: Destination, cx: &mut Context<Self>) {
         self.show_dialog(None);
+        if self.busy.is_some() {
+            self.say_busy(cx);
+            return;
+        }
+        let pushed = branch.name.clone();
         let cancel = Cancel::default();
         let stop = cancel.clone();
         let what = if to.branch == branch.name {
@@ -778,6 +845,7 @@ impl Workspace {
             |this, cx| this.show_done(done, cx),
             cx,
         );
+        self.pushing = self.busy.is_some().then_some(pushed);
     }
 
     pub fn switch(&mut self, branch: &Listed, cx: &mut Context<Self>) {
@@ -905,6 +973,7 @@ impl Workspace {
             Some(Dialog::ForcePush(plan)) => {
                 let cancel = Cancel::default();
                 let stop = cancel.clone();
+                let pushed = plan.branch.clone();
                 let done = format!("Pushed {}", plan.branch);
                 self.act(
                     format!("Pushing {}", plan.branch),
@@ -913,6 +982,7 @@ impl Workspace {
                     |this, cx| this.show_done(done, cx),
                     cx,
                 );
+                self.pushing = self.busy.is_some().then_some(pushed);
             }
             other => self.dialog = other,
         }
@@ -1208,12 +1278,40 @@ impl Workspace {
         }
         self.motion.names.clone_from(&self.names.borrow());
         busy |= self.tick(dt, size);
+        for loud in self.motion.newton.take_hits() {
+            if self.sound_on {
+                cx.background_executor()
+                    .spawn(async move { sound::play(loud) })
+                    .detach();
+            }
+        }
         self.load_older(cx);
         self.count_files(cx);
         if busy {
             self.animating = true;
             window.request_animation_frame();
         }
+    }
+
+    pub(crate) fn has_sound(&self) -> bool {
+        self.sound_file.is_some()
+    }
+
+    pub fn toggle_sound(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = &self.sound_file else { return };
+        self.sound_on = !self.sound_on;
+        // It still works for now if it can't be remembered.
+        if let Err(error) = sound::remember(file, self.sound_on) {
+            eprintln!("could not write {}: {error}", file.display());
+        }
+        self.show_done(
+            if self.sound_on {
+                "Sound is on"
+            } else {
+                "Sound is off"
+            },
+            cx,
+        );
     }
 
     // ---- input

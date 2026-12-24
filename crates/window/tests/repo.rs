@@ -308,6 +308,7 @@ async fn open_window(
         bench: None,
         intro,
         recent_file,
+        sound_file: None,
     };
     let window = cx
         .update(|cx| {
@@ -453,6 +454,10 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
         view.motion.tree.commits.len() == 10
     })
     .await?;
+    ensure!(
+        cx.update(|cx| !user.view.read(cx).motion.newton.rests()),
+        "a new commit plays the cradle"
+    );
     ensure!(git(&repo, &["log", "-1", "--format=%s"])? == "Count with a digit");
     ensure!(git(&repo, &["log", "-1", "--format=%b"])? == "It is shorter.");
     let empty = cx.update(|cx| {
@@ -563,6 +568,35 @@ async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
     .await?;
     ensure!(git(&remote, &["rev-parse", "main"])? == main_before);
     ensure!(git(&remote, &["rev-parse", "sync"])? == git(&repo, &["rev-parse", "sync"])?);
+    user.rests(cx).await?;
+
+    // The remote refuses a push: the ball bounces off, and Git's error shows.
+    let guard = remote.join("hooks").join("pre-receive");
+    fs::create_dir_all(remote.join("hooks"))?;
+    fs::write(&guard, "#!/bin/sh\nexit 1\n")?;
+    let args = ["commit", "--quiet", "--allow-empty", "--message", "Refused"];
+    git(&repo, &args)?;
+    user.does(cx, |view, _, cx| view.refresh(cx))?;
+    user.sees(cx, "a commit to push", |view| {
+        let up = view.current().and_then(|branch| branch.upstream.clone());
+        up.is_some_and(|up| up.ahead == 1)
+    })
+    .await?;
+    user.picture("12_before_refusal", cx)?;
+    ensure!(cx.update(|cx| user.view.read(cx).motion.newton.rests()));
+    user.does(cx, |view, _, cx| {
+        let branch = view.current().cloned().expect("on a branch");
+        view.push(branch, cx);
+    })?;
+    user.sees(cx, "the ball", |view| !view.motion.newton.rests())
+        .await?;
+    cx.update(|cx| {
+        let view = user.view.read(cx);
+        ensure!(view.notice.as_ref().is_some_and(|notice| notice.error));
+        ensure!(view.motion.newton.moves().commits.is_empty());
+        Ok(())
+    })?;
+    fs::remove_file(guard)?;
     user.rests(cx).await?;
 
     // A staged version that is nowhere else is not thrown away without asking.

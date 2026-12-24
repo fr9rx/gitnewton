@@ -5,6 +5,7 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::{Context as _, Result, bail};
 use gitnewton::{
     bench::{Bench, Scene},
+    sound,
     workspace::{Options, Source, Workspace},
 };
 use gitnewton_core::{recent, sample};
@@ -16,7 +17,7 @@ const HELP: &str = "gitnewton [folder]
 For tests and measurements:
   --sample            show the sample project instead of a repo
   --commits <count>   show a generated history instead of a repo
-  --bench <scene>     glide, hover, zoom, diff, intro or idle: measure frames, then quit
+  --bench <scene>     glide, hover, zoom, diff, newton, intro or idle: measure frames, then quit
   --seconds <count>   how long to measure (10)
   --report <file>     where to write the measurements (bench.txt)
   --recent <file>     where the list of recent repos is kept
@@ -86,6 +87,10 @@ fn arguments() -> Result<Arguments> {
         options: Options {
             source,
             intro: scene == Some(Scene::Intro) || !(is_sample || idle || scene.is_some()),
+            sound_file: recent_file
+                .as_deref()
+                .filter(|_| scene.is_none())
+                .map(sound::file_beside),
             bench: scene.map(|scene| Bench::new(scene, seconds, report)),
             recent_file,
         },

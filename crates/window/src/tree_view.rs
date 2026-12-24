@@ -2,18 +2,28 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
-use gitnewton_core::tree::{Mark, Tree};
+use gitnewton_core::tree::{Link, Mark, Tree};
 use gitnewton_glass::{Disc, Line, TreeLight, TreeShape, TreeView, paint_tree};
 use gpui::{
-    App, Bounds, FontWeight, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window, fill,
-    font, point, px, rgb, size,
+    App, BorderStyle, Bounds, FontWeight, Hsla, Pixels, ShapedLine, SharedString, TextAlign,
+    TextRun, Window, fill, font, point, px, quad, rgb, size,
 };
 
-use crate::{SANS, ink, motion::NameBox};
+use crate::{
+    SANS, ink,
+    motion::NameBox,
+    newton::{Ball, Moves},
+};
+
+/// The ball of the cradle, as big as a commit with its ring.
+const BALL_RADIUS: f32 = 18.0;
+const BALL_RING: f32 = 4.0;
 
 /// Text that belongs to a place in the tree.
 struct Label {
     text: SharedString,
+    /// It moves along with this commit.
+    commit: usize,
     place: Place,
     /// The baseline, in tree units.
     y: f32,
@@ -72,11 +82,14 @@ struct Ends {
     /// Where its second point is, from left to right.
     second: Option<f32>,
     last: [f32; 2],
+    first_commit: usize,
+    last_commit: usize,
 }
 
 /// The parts of a tree's picture that stay the same from frame to frame.
 pub struct TreePicture {
     shape: TreeShape,
+    links: Vec<Link>,
     labels: Vec<Label>,
 }
 
@@ -111,12 +124,15 @@ impl TreePicture {
                 Some(ends) => {
                     ends.second.get_or_insert(center[0]);
                     ends.last = center;
+                    ends.last_commit = index;
                 }
                 empty => {
                     *empty = Some(Ends {
                         first: center,
                         second: None,
                         last: center,
+                        first_commit: index,
+                        last_commit: index,
                     });
                 }
             }
@@ -127,6 +143,8 @@ impl TreePicture {
                 first,
                 second,
                 last,
+                first_commit,
+                last_commit,
             }) = ends[index]
             else {
                 continue;
@@ -134,6 +152,7 @@ impl TreePicture {
             let below = if branch.name_above { -31.0 } else { 45.0 };
             labels.push(Label {
                 text: shortened(&branch.name),
+                commit: first_commit,
                 plate: false,
                 place: Place::Name {
                     first: first[0],
@@ -148,6 +167,7 @@ impl TreePicture {
             if branch.here {
                 labels.push(Label {
                     text: "You are here".into(),
+                    commit: last_commit,
                     plate: false,
                     place: Place::From(last[0] + 30.0),
                     y: last[1] + 6.0,
@@ -165,9 +185,67 @@ impl TreePicture {
                 discs,
                 colors,
             },
+            links: tree.links.clone(),
             labels,
         }
     }
+
+    /// The shape with some commits out of their places. The lines between them stretch.
+    fn moved(&self, moves: &Moves) -> TreeShape {
+        let mut shape = self.shape.clone();
+        for &(commit, by) in &moves.commits {
+            if let Some(disc) = shape.discs.get_mut(commit) {
+                disc.center = add(disc.center, by, 1.0);
+            }
+        }
+        for link in &self.links {
+            let start = link.parent.map_or([0.0; 2], |parent| moves.of(parent));
+            let end = moves.of(link.child);
+            if start == [0.0; 2] && end == [0.0; 2] {
+                continue;
+            }
+            let lines = &mut shape.lines[link.first_piece..link.end_piece];
+            let length = |line: &Line| {
+                let along = [line.to[0] - line.from[0], line.to[1] - line.from[1]];
+                along[0].hypot(along[1])
+            };
+            let whole: f32 = lines.iter().map(length).sum();
+            let mut done = 0.0;
+            for line in lines {
+                let from = done / whole;
+                done += length(line);
+                let to = done / whole;
+                line.from = add(add(line.from, start, 1.0 - from), end, from);
+                line.to = add(add(line.to, start, 1.0 - to), end, to);
+            }
+        }
+        shape
+    }
+}
+
+fn add(at: [f32; 2], by: [f32; 2], share: f32) -> [f32; 2] {
+    [at[0] + by[0] * share, at[1] + by[1] * share]
+}
+
+fn paint_ball(ball: Ball, view: TreeView, window: &mut Window) {
+    let zoom = view.zoom as f32;
+    let radius = px(BALL_RADIUS * zoom);
+    let center = point(
+        px((ball.center[0] as f64 * view.zoom + view.x) as f32),
+        px((ball.center[1] as f64 * view.zoom + view.y) as f32),
+    );
+    let bounds = Bounds {
+        origin: center - point(radius, radius),
+        size: size(radius * 2.0, radius * 2.0),
+    };
+    window.paint_quad(quad(
+        bounds,
+        radius,
+        Hsla::from(rgb(0x8d939d)).opacity(ball.opacity),
+        px(BALL_RING * zoom),
+        Hsla::from(ink()).opacity(ball.opacity),
+        BorderStyle::Solid,
+    ));
 }
 
 /// One label per commit that something points at, on the side where no branch name is.
@@ -188,6 +266,7 @@ fn marks(tree: &Tree) -> Vec<Label> {
             let [x, y] = tree.position(commit);
             Label {
                 text: text.join("  ·  ").into(),
+                commit,
                 plate: true,
                 place: Place::Name {
                     first: x,
@@ -235,6 +314,8 @@ pub struct TreeFrame {
     /// text is scaled, so no new letter sizes are made for frames that pass by.
     pub text_zoom: f64,
     pub light: TreeLight,
+    /// What is out of its place.
+    pub moves: Moves,
     /// Per branch.
     pub name_opacity: Box<dyn Fn(usize) -> f32>,
     /// Filled with the places of the names that are painted, for pointing at them.
@@ -245,7 +326,15 @@ pub type Names = Rc<RefCell<Vec<NameBox>>>;
 
 impl TreeFrame {
     pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        paint_tree(window, bounds, &self.picture.shape, self.view, &self.light);
+        if self.moves.commits.is_empty() {
+            paint_tree(window, bounds, &self.picture.shape, self.view, &self.light);
+        } else {
+            let shape = self.picture.moved(&self.moves);
+            paint_tree(window, bounds, &shape, self.view, &self.light);
+        }
+        if let Some(ball) = self.moves.ball {
+            paint_ball(ball, self.view, window);
+        }
 
         let (zoom, text_zoom) = (self.view.zoom, self.text_zoom);
         let right: f32 = bounds.right().into();
@@ -253,8 +342,9 @@ impl TreeFrame {
         let mut names = self.names.borrow_mut();
         names.clear();
         for label in &self.picture.labels {
-            let to_window = |x: f32| (x as f64 * zoom + self.view.x) as f32;
-            let y = (label.y as f64 * zoom + self.view.y) as f32;
+            let by = self.moves.of(label.commit);
+            let to_window = |x: f32| ((x + by[0]) as f64 * zoom + self.view.x) as f32;
+            let y = ((label.y + by[1]) as f64 * zoom + self.view.y) as f32;
             // Roughly, before the text is laid out: no label is wider than 600.
             let near = to_window(label.place.start(0.0));
             if !(-600.0..right + 600.0).contains(&near) || !(-20.0..bottom + 40.0).contains(&y) {
@@ -267,7 +357,7 @@ impl TreeFrame {
             let start = point(px(to_window(start_x)), px(y));
             let height = line.ascent + line.descent;
             if label.color.is_some() {
-                let (x, y) = (start_x as f64, label.y as f64);
+                let (x, y) = ((start_x + by[0]) as f64, (label.y + by[1]) as f64);
                 names.push(NameBox {
                     branch: label.branch,
                     low: [x, y - f32::from(line.ascent) as f64 / text_zoom],
@@ -300,7 +390,31 @@ impl TreeFrame {
 
 #[cfg(test)]
 mod tests {
-    use super::Place;
+    use super::*;
+    use gitnewton_core::sample;
+
+    #[test]
+    fn lines_stay_joined_to_commits_that_move() {
+        let tree = sample::mockup();
+        let picture = TreePicture::new(&tree);
+        let moves = Moves {
+            commits: vec![(3, [10.0, -40.0]), (14, [-25.0, 60.0])],
+            ball: None,
+        };
+        let shape = picture.moved(&moves);
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01;
+        for link in &tree.links {
+            let lines = &shape.lines[link.first_piece..link.end_piece];
+            if let Some(parent) = link.parent {
+                assert!(near(lines[0].from, shape.discs[parent].center));
+            }
+            let last = lines[lines.len() - 1];
+            assert!(near(last.to, shape.discs[link.child].center));
+            assert!(lines.windows(2).all(|pair| near(pair[0].to, pair[1].from)));
+        }
+        assert_eq!(shape.discs[5].center, tree.position(5), "others stay put");
+        assert_eq!(picture.shape.discs[3].center, tree.position(3));
+    }
 
     #[test]
     fn names_are_centered() {

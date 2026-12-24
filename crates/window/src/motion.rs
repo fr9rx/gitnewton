@@ -8,6 +8,8 @@ use std::sync::Arc;
 use gitnewton_core::tree::{COLUMN, Point, ROW, Tree};
 use gitnewton_glass::{BranchLight, DiscLight, TreeLight, TreeView};
 
+use crate::newton::Newton;
+
 pub const TIP_WIDTH: f64 = 324.0;
 pub const TIP_HEIGHT: f64 = 158.0;
 /// The sidebar and the gaps around it.
@@ -81,6 +83,8 @@ struct Press {
     view: TreeView,
     on: Option<Target>,
     dragging: bool,
+    /// The drag pulls a commit instead of the view.
+    pulling: bool,
 }
 
 /// What a click on the tree asks for.
@@ -122,6 +126,8 @@ pub struct Motion {
     /// The branch pointed at, and the one before it while it fades.
     branches: [BranchLight; 2],
     discs: Vec<DiscLight>,
+    /// Commits that are out of their places for a moment.
+    pub newton: Newton,
 }
 
 impl Motion {
@@ -153,6 +159,7 @@ impl Motion {
             dim: 0.0,
             branches: Default::default(),
             discs: Vec::new(),
+            newton: Newton::default(),
         }
     }
 
@@ -223,6 +230,9 @@ impl Motion {
         self.dim = 0.0;
         self.branches = Default::default();
         self.discs.clear();
+        self.newton.stop();
+        // What was held may be another commit now.
+        self.press = self.press.filter(|press| !press.pulling);
         self.tip = Default::default();
         match same {
             Some([old, new]) => {
@@ -241,7 +251,11 @@ impl Motion {
                     self.point_at(pointer);
                 }
             }
-            None => self.start_view(),
+            None => {
+                // The commit under the button may not exist any more.
+                self.press = None;
+                self.start_view();
+            }
         }
     }
 
@@ -266,6 +280,57 @@ impl Motion {
         self.goal.zoom = self.goal.zoom.max(0.9);
         self.center(self.position(commit));
         self.show_commit(commit);
+    }
+
+    /// Plays the cradle on a commit. The view moves a little if the commit is just out of
+    /// sight. If the user looks at another part of the history, they are left alone.
+    pub fn hit(&mut self, commit: usize, goes_through: bool) {
+        if !self.calm && self.make_room(commit) {
+            self.newton.hit(&self.tree, commit, goes_through);
+        }
+    }
+
+    /// Brings a commit into view with room to swing. Returns whether it is there.
+    fn make_room(&mut self, commit: usize) -> bool {
+        let [width, height] = self.size();
+        let zoom = self.goal.zoom;
+        let column = COLUMN as f64 * zoom;
+        let free = width - self.covered;
+        let mut right = free - column - 30.0;
+        if right < LEFT + 40.0 {
+            // No room to swing beside an open panel, but the commit itself may fit.
+            right = free - 50.0;
+        }
+        if right < LEFT + 40.0 {
+            // The tree is covered. The click still tells what happened.
+            return true;
+        }
+        let left = (LEFT + 2.0 * column).min(right);
+        let (top, bottom) = (BAR_HEIGHT + 60.0, height - 80.0);
+        let at = self.position(commit);
+        let at = [at[0] * zoom + self.goal.x, at[1] * zoom + self.goal.y];
+        let shift = [
+            at[0].clamp(left, right) - at[0],
+            at[1].clamp(top, bottom.max(top)) - at[1],
+        ];
+        if shift == [0.0; 2] {
+            return true;
+        }
+        if self.press.is_some() || shift[0].abs() > width || shift[1].abs() > height {
+            return false;
+        }
+        self.goal.x += shift[0];
+        self.goal.y += shift[1];
+        true
+    }
+
+    /// Where a commit belongs in the window.
+    pub fn window_position(&self, commit: usize) -> [f64; 2] {
+        let [x, y] = self.position(commit);
+        [
+            x * self.view.zoom + self.view.x,
+            y * self.view.zoom + self.view.y,
+        ]
     }
 
     fn size(&self) -> [f64; 2] {
@@ -301,9 +366,18 @@ impl Motion {
             if !press.dragging && moved[0].hypot(moved[1]) > 5.0 {
                 press.dragging = true;
                 self.hide_in = Some(0.0);
+                // With reduced motion a commit is no spring, and the view moves instead.
+                if let Some(Target::Commit(commit)) = press.on
+                    && !self.calm
+                {
+                    press.pulling = true;
+                    self.newton.grab(&self.tree, commit);
+                }
             }
             let press = *press;
-            if press.dragging {
+            if press.pulling {
+                self.newton.pull(moved.map(|way| way / self.view.zoom));
+            } else if press.dragging {
                 self.goal.x = press.view.x + moved[0];
                 self.goal.y = press.view.y + moved[1];
             }
@@ -327,12 +401,14 @@ impl Motion {
         self.press = Some(Press {
             pointer: at,
             view: self.view,
-            on: self.hit(self.to_tree(at)),
+            on: self.target_at(self.to_tree(at)),
             dragging: false,
+            pulling: false,
         });
     }
 
     pub fn released(&mut self) -> Click {
+        self.newton.let_go();
         match self.press.take() {
             Some(press) if !press.dragging => match press.on {
                 Some(Target::Commit(commit)) => {
@@ -402,7 +478,7 @@ impl Motion {
     // ---- pointing
 
     /// The commit or branch at a position in the tree.
-    fn hit(&self, at: [f64; 2]) -> Option<Target> {
+    fn target_at(&self, at: [f64; 2]) -> Option<Target> {
         let column = |x: f64| (x / COLUMN as f64).clamp(0.0, u32::MAX as f64) as u32;
         let near = self
             .tree
@@ -448,7 +524,7 @@ impl Motion {
 
     fn point_at(&mut self, at: [f64; 2]) {
         let at = self.to_tree(at);
-        let hit = self.hit(at);
+        let hit = self.target_at(at);
         self.on_commit = matches!(hit, Some(Target::Commit(_)));
         match hit {
             Some(target) => self.show(target, at),
@@ -529,6 +605,7 @@ impl Motion {
         busy |= self.tick_lights(dt);
         busy |= self.tick_view(dt as f64);
         busy |= self.tick_tip(dt);
+        busy |= self.newton.tick(dt as f64);
         busy
     }
 
@@ -800,15 +877,115 @@ mod tests {
     }
 
     fn window_position(motion: &Motion, commit: usize) -> [f64; 2] {
-        let [x, y] = motion.position(commit);
-        [
-            x * motion.view.zoom + motion.view.x,
-            y * motion.view.zoom + motion.view.y,
-        ]
+        motion.window_position(commit)
     }
 
     /// Commit 14, "Open the window in under a second", is clear of the gliding zones.
     const COMMIT: usize = 14;
+
+    #[test]
+    fn dragging_a_commit_pulls_it_and_dragging_the_ground_moves_the_view() {
+        let mut motion = motion();
+        let before = motion.view();
+        let [x, y] = window_position(&motion, COMMIT);
+        motion.pointer_moved([x, y]);
+        motion.pressed([x, y]);
+        motion.pointer_moved([x + 20.0, y + 60.0]);
+        motion.tick(FRAME);
+        assert_eq!(motion.view(), before);
+        assert!(motion.newton.moves().of(COMMIT)[1] > 20.0);
+        assert_eq!(motion.released(), Click::Nothing);
+        settle(&mut motion);
+        assert!(motion.newton.rests());
+
+        // A click still opens it.
+        motion.pressed([x, y]);
+        assert_eq!(motion.released(), Click::Open(COMMIT));
+
+        let ground = [x, y + 50.0];
+        motion.pressed(ground);
+        motion.pointer_moved([ground[0] + 30.0, ground[1]]);
+        motion.tick(FRAME);
+        assert_eq!(motion.view().x, before.x + 30.0);
+        assert!(motion.newton.rests());
+    }
+
+    #[test]
+    fn nothing_swings_or_stretches_with_reduced_motion() {
+        let mut motion = motion();
+        motion.calm = true;
+        motion.hit(COMMIT, true);
+        assert!(motion.newton.rests());
+        let [x, y] = window_position(&motion, COMMIT);
+        let before = motion.view().y;
+        motion.pressed([x, y]);
+        motion.pointer_moved([x, y + 40.0]);
+        motion.tick(FRAME);
+        assert!(motion.newton.rests());
+        assert_eq!(motion.view().y, before + 40.0, "the view moves, as before");
+    }
+
+    #[test]
+    fn a_hit_is_brought_into_view_unless_it_is_far_away() {
+        let mut motion = motion();
+        let last = motion.tree.commits.len() - 1;
+        motion.covered = 574.0;
+        motion.hit(last, true);
+        assert!(!motion.newton.rests());
+        settle(&mut motion);
+        let [x, _] = window_position(&motion, last);
+        assert!(x > LEFT && x + COLUMN as f64 * motion.view.zoom < 1400.0 - 574.0);
+
+        motion.goal.x += 5_000.0;
+        settle(&mut motion);
+        let before = motion.view();
+        motion.hit(last, true);
+        assert!(motion.newton.rests());
+        settle(&mut motion);
+        assert_eq!(motion.view(), before);
+    }
+
+    #[test]
+    fn a_hit_plays_in_a_narrow_window_with_a_panel_open() {
+        for width in [860.0, 960.0] {
+            let mut motion = Motion::new(Arc::new(sample::mockup()));
+            motion.covered = 574.0;
+            motion.resize(width, 700.0);
+            motion.hit(motion.tree.commits.len() - 1, true);
+            assert!(!motion.newton.rests(), "{width} wide");
+            settle(&mut motion);
+        }
+    }
+
+    #[test]
+    fn another_repo_forgets_the_commit_that_is_held() {
+        let mut motion = motion();
+        let [x, y] = window_position(&motion, COMMIT);
+        motion.pressed([x, y]);
+        motion.replace_tree(Arc::new(Tree::default()), None);
+        motion.pointer_moved([x, y + 60.0]);
+        motion.tick(FRAME);
+        assert!(motion.newton.rests());
+        assert_eq!(motion.released(), Click::Nothing);
+    }
+
+    #[test]
+    fn another_tree_lets_go_of_a_pulled_commit() {
+        let mut motion = motion();
+        let [x, y] = window_position(&motion, COMMIT);
+        motion.pressed([x, y]);
+        motion.pointer_moved([x, y + 60.0]);
+        motion.tick(FRAME);
+        let tree = motion.tree.clone();
+        let at = tree.position(COMMIT);
+        motion.replace_tree(tree, Some([at, at]));
+        let before = motion.view();
+        motion.pointer_moved([x, y + 90.0]);
+        motion.tick(FRAME);
+        assert_eq!(motion.view(), before);
+        assert_eq!(motion.released(), Click::Nothing);
+        assert!(motion.newton.rests());
+    }
 
     #[test]
     fn everything_comes_to_rest() {
@@ -949,6 +1126,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_that_stays_anywhere_comes_to_rest() {
+        for x in (0..1400).step_by(20) {
+            for y in (0..860).step_by(100) {
+                let mut motion = motion();
+                motion.pointer_moved([x as f64, y as f64]);
+                // The slowest glide takes minutes to reach the end of the history.
+                let rests = (0..100_000).any(|_| !motion.tick(FRAME));
+                assert!(rests, "still drawing with the pointer at {x}, {y}");
+            }
+        }
+    }
+
+    #[test]
     fn a_clicked_commit_stays_closed_and_still() {
         let mut motion = motion();
         // The newest commit of main lies in the right-hand zone.
@@ -972,8 +1162,8 @@ mod tests {
             low: [1100.0, 150.0],
             high: [1200.0, 175.0],
         }];
-        assert_eq!(motion.hit([1150.0, 160.0]), Some(Target::Branch(5)));
-        assert_eq!(motion.hit([1150.0, 200.0]), None);
+        assert_eq!(motion.target_at([1150.0, 160.0]), Some(Target::Branch(5)));
+        assert_eq!(motion.target_at([1150.0, 200.0]), None);
     }
 
     #[test]
@@ -995,6 +1185,8 @@ mod tests {
         motion.pressed([x, y]);
         assert_eq!(motion.released(), Click::Open(COMMIT));
         let before = motion.view();
+        // Beside the commit: dragging the commit itself pulls it.
+        let y = y + 50.0;
         motion.pressed([x, y]);
         motion.pointer_moved([x + 50.0, y - 20.0]);
         motion.tick(FRAME);
@@ -1011,7 +1203,7 @@ mod tests {
     fn a_branch_lights_up_and_hands_over_to_the_next() {
         let mut motion = motion();
         let main = [7.5 * COLUMN as f64, 0.0];
-        assert_eq!(motion.hit(main), Some(Target::Branch(0)));
+        assert_eq!(motion.target_at(main), Some(Target::Branch(0)));
         motion.show(Target::Branch(0), main);
         settle(&mut motion);
         assert_eq!(motion.light().branches[0].lit, 1.0);

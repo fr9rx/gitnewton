@@ -5,8 +5,9 @@ use std::sync::Arc;
 use gitnewton_core::{git::Cancel, layout::track, read::Kind};
 use gitnewton_glass::PanelStyle;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, Render, SharedString,
-    Window, canvas, div, point, prelude::*, px, rgb, rgba, uniform_list,
+    AnyElement, Bounds, ClickEvent, Context, FontWeight, IntoElement, MouseButton, PathBuilder,
+    Pixels, Render, SharedString, Window, canvas, div, point, prelude::*, px, rgb, rgba,
+    uniform_list,
 };
 
 use crate::{
@@ -73,6 +74,40 @@ impl Render for Workspace {
     }
 }
 
+/// A small speaker, with waves when sound is on and a cross when it is off.
+fn paint_speaker(bounds: Bounds<Pixels>, on: bool, window: &mut Window) {
+    let center = bounds.center();
+    let at = |x: f32, y: f32| center + point(px(x), px(y));
+    let color = if on { ink() } else { soft() };
+    let mut body = PathBuilder::fill();
+    let corners = [
+        (-10.0, -3.0),
+        (-6.0, -3.0),
+        (-1.0, -7.5),
+        (-1.0, 7.5),
+        (-6.0, 3.0),
+        (-10.0, 3.0),
+    ];
+    body.add_polygon(&corners.map(|(x, y)| at(x, y)), true);
+    let mut lines = PathBuilder::stroke(px(1.8));
+    if on {
+        lines.move_to(at(3.0, -3.5));
+        lines.curve_to(at(3.0, 3.5), at(6.0, 0.0));
+        lines.move_to(at(6.0, -6.5));
+        lines.curve_to(at(6.0, 6.5), at(12.0, 0.0));
+    } else {
+        lines.move_to(at(3.0, -3.5));
+        lines.line_to(at(10.0, 3.5));
+        lines.move_to(at(10.0, -3.5));
+        lines.line_to(at(3.0, 3.5));
+    }
+    for path in [body, lines] {
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
 impl Workspace {
     fn opening(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let intro = self.intro.clone()?;
@@ -108,6 +143,7 @@ impl Workspace {
             view: self.motion.view(),
             text_zoom: self.text_zoom,
             light: self.motion.light(),
+            moves: self.motion.newton.moves(),
             name_opacity: Box::new(move |branch| opacities[branch]),
             names: self.names.clone(),
         };
@@ -459,7 +495,25 @@ impl Workspace {
         buttons.push(("Fit".into(), 56.0, zoom(Motion::fit)));
 
         let gaps = 2.0 * (buttons.len() - 1) as f32;
-        let width = buttons.iter().map(|(_, width, _)| width).sum::<f32>() + gaps + 16.0;
+        let mut width = buttons.iter().map(|(_, width, _)| width).sum::<f32>() + gaps + 16.0;
+        let speaker = self.has_sound().then(|| {
+            width += 46.0;
+            let on = self.sound_on;
+            div()
+                .id("sound")
+                .size(px(44.0))
+                .rounded(px(22.0))
+                .cursor_pointer()
+                .hover(|button| button.bg(rgba(0xffffff26)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sound(cx)))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| paint_speaker(bounds, on, window),
+                    )
+                    .size_full(),
+                )
+        });
         self.motion.bar_width = width as f64;
         div()
             .absolute()
@@ -493,6 +547,7 @@ impl Workspace {
                     })
                     .child(name)
             }))
+            .children(speaker)
             .into_any_element()
     }
 

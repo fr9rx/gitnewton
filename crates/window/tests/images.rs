@@ -41,7 +41,11 @@ fn main() {
         gitnewton::init(cx).unwrap();
         cx.spawn(async move |cx| {
             type Test = fn(&mut Stage, &mut App) -> Result<()>;
-            let tests: [(&str, Test); 8] = [
+            let tests: [(&str, Test); 12] = [
+                ("cradle", cradle),
+                ("refused", refused),
+                ("pulled", pulled),
+                ("speaker", speaker),
                 ("opening", opening),
                 ("rest", rest),
                 ("branch_light", branch_light),
@@ -53,7 +57,9 @@ fn main() {
             ];
             for (name, test) in tests {
                 let commits = (name == "long_history").then_some(5_000);
-                let result = match Stage::open(commits, name == "opening", cx).await {
+                let sound = name == "speaker";
+                let stage = Stage::open_with(commits, name == "opening", sound, cx).await;
+                let result = match stage {
                     Ok(mut stage) => cx.update(|cx| {
                         let result = test(&mut stage, cx);
                         stage
@@ -164,6 +170,15 @@ struct Stage {
 
 impl Stage {
     async fn open(commits: Option<usize>, intro: bool, cx: &mut gpui::AsyncApp) -> Result<Self> {
+        Self::open_with(commits, intro, false, cx).await
+    }
+
+    async fn open_with(
+        commits: Option<usize>,
+        intro: bool,
+        sound: bool,
+        cx: &mut gpui::AsyncApp,
+    ) -> Result<Self> {
         let options = Options {
             source: Source::Sample {
                 tree: commits.map_or_else(sample::mockup, sample::generated),
@@ -172,6 +187,12 @@ impl Stage {
             bench: None,
             intro,
             recent_file: None,
+            // Only its button is looked at. It is off, so tests make no noise.
+            sound_file: sound.then(|| {
+                let file = std::env::temp_dir().join("gitnewton-test-sound.txt");
+                gitnewton::sound::remember(&file, false).expect("the file can be written");
+                file
+            }),
         };
         let window = cx
             .update(|cx| {
@@ -451,6 +472,78 @@ fn commit_light(stage: &mut Stage, cx: &mut App) -> Result<()> {
     settled.closeup("closeup_commit", stage.place(center, cx))?;
     let halo = settled.at(x, y);
     ensure!(is_green(halo), "it gets one when pointed at: {halo:?}");
+    Ok(())
+}
+
+/// The newest commit, at the end of the branch `safe-push`.
+const TIP: usize = 25;
+
+/// The new commit swings out and ends exactly where it was.
+fn cradle(stage: &mut Stage, cx: &mut App) -> Result<()> {
+    stage.picture("newton_warm_up", cx)?;
+    stage.view.update(cx, |view, _| view.motion.hit(TIP, true));
+    // Once around, so the view has moved and what follows starts and ends in one place.
+    stage.pass(120, cx)?;
+    let before = stage.picture("newton_rest", cx)?;
+    stage.view.update(cx, |view, _| view.motion.hit(TIP, true));
+    stage.pass(4, cx)?;
+    stage.picture("newton_ball_comes", cx)?;
+    stage.pass(14, cx)?;
+    let place = stage.view.read(cx).motion.tree.position(TIP);
+    let moves = stage.view.read(cx).motion.newton.moves();
+    let by = moves.of(TIP);
+    ensure!(by[0] > 60.0, "it swings out: {by:?}");
+    let out = stage.picture("newton_swing", cx)?;
+    ensure!(out.difference(&before) > 0.0, "and is drawn there");
+    ensure!(moves.ball.is_some(), "the ball rests against the branch");
+    stage.pass(120, cx)?;
+    let after = stage.picture("newton_after", cx)?;
+    ensure!(after.difference(&before) == 0.0, "all is back in place");
+    ensure!(stage.view.read(cx).motion.tree.position(TIP) == place);
+    Ok(())
+}
+
+fn refused(stage: &mut Stage, cx: &mut App) -> Result<()> {
+    stage.picture("newton_warm_up", cx)?;
+    stage.view.update(cx, |view, _| view.motion.hit(TIP, false));
+    stage.pass(17, cx)?;
+    stage.picture("newton_refused", cx)?;
+    let moves = stage.view.read(cx).motion.newton.moves();
+    ensure!(moves.commits.is_empty() && moves.ball.is_some());
+    Ok(())
+}
+
+fn pulled(stage: &mut Stage, cx: &mut App) -> Result<()> {
+    let before = stage.picture("newton_rest_2", cx)?;
+    let [x, y] = stage.view.read(cx).motion.window_position(START);
+    stage.view.update(cx, |view, _| {
+        view.motion.pressed([x, y]);
+        view.motion.pointer_moved([x - 30.0, y + 170.0]);
+    });
+    stage.pass(60, cx)?;
+    let held = stage.picture("newton_pulled", cx)?;
+    ensure!(held.difference(&before) > 0.0, "the branch stretches");
+    stage.view.update(cx, |view, _| {
+        view.motion.released();
+        view.motion.pointer_left();
+    });
+    stage.pass(8, cx)?;
+    stage.picture("newton_let_go", cx)?;
+    stage.pass(150, cx)?;
+    let after = stage.picture("newton_back", cx)?;
+    ensure!(after.difference(&before) == 0.0, "and goes back");
+    Ok(())
+}
+
+fn speaker(stage: &mut Stage, cx: &mut App) -> Result<()> {
+    let off = stage.picture("sound_off", cx)?;
+    let button = [WIDTH - 44.0, 42.0];
+    off.closeup("closeup_sound_off", button)?;
+    stage.view.update(cx, |view, cx| view.toggle_sound(cx));
+    ensure!(stage.view.read(cx).sound_on);
+    stage
+        .picture("sound_on", cx)?
+        .closeup("closeup_sound_on", button)?;
     Ok(())
 }
 

@@ -13,7 +13,7 @@ gitnewton-glass.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 unicode-segmentation = "1"
-windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

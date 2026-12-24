@@ -11,6 +11,10 @@
   - [ ] Step 2: pull requests
   - [ ] Step 3: issues and notifications
   - [ ] Step 4: CI
+- Newton motion: [spec](specs/newton-motion.md)
+  - [ ] Part 1: Newton's cradle, springy branches and the click. Built, tested and measured:
+        [report](docs/newton-motion.md). Waiting for the owner to try it
+  - [ ] Part 2: falling apple, and throwing the tree
 
 ## Later
 

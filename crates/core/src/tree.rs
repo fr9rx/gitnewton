@@ -82,12 +82,24 @@ pub struct Piece {
     pub branch: u32,
 }
 
+/// The line between two commits: which pieces it is made of, from old to new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// None for a stub towards commits that are not loaded.
+    pub parent: Option<usize>,
+    pub child: usize,
+    pub first_piece: usize,
+    /// One past the last piece.
+    pub end_piece: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub branches: Vec<Branch>,
     /// Oldest first; columns never decrease.
     pub commits: Vec<Commit>,
     pub pieces: Vec<Piece>,
+    pub links: Vec<Link>,
     pub marks: Vec<Mark>,
 }
 
@@ -97,6 +109,7 @@ impl Tree {
             branches,
             commits,
             pieces: Vec::new(),
+            links: Vec::new(),
             marks,
         };
         for index in 0..tree.commits.len() {
@@ -109,6 +122,12 @@ impl Tree {
                     to,
                     branch: commit.branch as u32,
                 });
+                tree.links.push(Link {
+                    parent: None,
+                    child: index,
+                    first_piece: tree.pieces.len() - 1,
+                    end_piece: tree.pieces.len(),
+                });
             }
             for (nth, &parent) in commit.parents.iter().enumerate() {
                 let nth = nth + commit.goes_on as usize;
@@ -119,7 +138,14 @@ impl Tree {
                 } else {
                     tree.commits[parent].branch
                 };
+                let first_piece = tree.pieces.len();
                 push_line(&mut tree.pieces, from, to, nth > 0, branch as u32);
+                tree.links.push(Link {
+                    parent: Some(parent),
+                    child: index,
+                    first_piece,
+                    end_piece: tree.pieces.len(),
+                });
             }
         }
         tree
@@ -264,6 +290,23 @@ mod tests {
                     (0..tree.commits.len()).any(|commit| tree.position(commit) == pair[1].from);
                 assert!(continues || at_commit);
             }
+        }
+    }
+
+    #[test]
+    fn links_cover_every_piece_from_commit_to_commit() {
+        for tree in [sample::mockup(), sample::generated(500)] {
+            let mut next = 0;
+            for link in &tree.links {
+                assert_eq!(link.first_piece, next);
+                let pieces = &tree.pieces[link.first_piece..link.end_piece];
+                if let Some(parent) = link.parent {
+                    assert_eq!(pieces[0].from, tree.position(parent));
+                }
+                assert_eq!(pieces[pieces.len() - 1].to, tree.position(link.child));
+                next = link.end_piece;
+            }
+            assert_eq!(next, tree.pieces.len());
         }
     }
 

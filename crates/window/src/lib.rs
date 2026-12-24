@@ -6,9 +6,11 @@ pub mod field;
 pub mod grow;
 mod intro;
 pub mod motion;
+pub mod newton;
 mod panels;
 mod parts;
 mod show;
+pub mod sound;
 pub mod tree_view;
 pub mod workspace;
 
