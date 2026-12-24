@@ -4,6 +4,7 @@ pub mod bench;
 mod dialogs;
 pub mod field;
 pub mod grow;
+mod intro;
 pub mod motion;
 mod panels;
 mod parts;

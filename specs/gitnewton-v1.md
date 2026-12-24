@@ -230,6 +230,12 @@ the letter N made of two branches and a merge in the colours of light: `assets/l
 changing it, run `cargo run --release -p gitnewton --example icon` to redraw the app's icon. The
 other ideas are in `mockups/logos/`.
 
+The app starts with an opening screen, asked for by the owner on 2026-12-24 and styled after
+Reasonix Studio's: light crosses a dark sky, hits the middle, the logo locks together there, and
+"gitNewton" unfolds with the logo as its N. It takes 1.7 seconds plus a 0.7 second fade while the
+repo loads behind it. A click or key skips it, and reduced motion makes it a short fade. The code
+and drawings are our own: `crates/window/src/intro.rs`.
+
 ## Done means
 
 - [ ] Under 150 MB in normal use, measured as the process's private working set

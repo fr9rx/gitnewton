@@ -16,7 +16,7 @@ const HELP: &str = "gitnewton [folder]
 For tests and measurements:
   --sample            show the sample project instead of a repo
   --commits <count>   show a generated history instead of a repo
-  --bench <scene>     glide, hover, zoom, diff or idle: measure frames, then quit
+  --bench <scene>     glide, hover, zoom, diff, intro or idle: measure frames, then quit
   --seconds <count>   how long to measure (10)
   --report <file>     where to write the measurements (bench.txt)
   --recent <file>     where the list of recent repos is kept
@@ -85,6 +85,7 @@ fn arguments() -> Result<Arguments> {
         idle_report: idle.then(|| report.clone()),
         options: Options {
             source,
+            intro: scene == Some(Scene::Intro) || !(is_sample || idle || scene.is_some()),
             bench: scene.map(|scene| Bench::new(scene, seconds, report)),
             recent_file,
         },

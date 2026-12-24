@@ -28,6 +28,7 @@ use gpui::{
 use crate::{
     bench::{Bench, Scene},
     field::{Field, FieldEvent},
+    intro::Intro,
     motion::{Click, LEFT, Motion, Target},
     parts::DIFF_LINE,
     tree_view::{Names, TreePicture},
@@ -47,6 +48,8 @@ pub enum Source {
 pub struct Options {
     pub source: Source,
     pub bench: Option<Bench>,
+    /// Start with the opening screen.
+    pub intro: bool,
     /// Where the recent repos are kept. None keeps nothing.
     pub recent_file: Option<PathBuf>,
 }
@@ -183,6 +186,8 @@ pub struct Workspace {
     pub name: Option<Entity<Field>>,
 
     bench: Option<Bench>,
+    /// The opening screen, until it is over.
+    pub(crate) intro: Option<Intro>,
     pub(crate) focus: Option<FocusHandle>,
     subscriptions: Vec<Subscription>,
 }
@@ -236,6 +241,7 @@ impl Workspace {
             message: None,
             name: None,
             bench: options.bench,
+            intro: options.intro.then(|| Intro::new(calm)),
             focus: None,
             subscriptions: Vec::new(),
         };
@@ -1146,8 +1152,14 @@ impl Workspace {
     /// Moves everything on by `dt` seconds. Returns whether another frame is needed.
     pub fn tick(&mut self, dt: f32, size: [f64; 2]) -> bool {
         let goal = if self.panel_open { 1.0 } else { 0.0 };
-        let mut busy = self.slid != goal;
-        if busy {
+        let slides = self.slid != goal;
+        let mut busy = slides || self.intro.is_some();
+        if let Some(intro) = &mut self.intro
+            && intro.tick(dt, self.loading)
+        {
+            self.intro = None;
+        }
+        if slides {
             let step = if self.motion.calm { 1.0 } else { dt / 0.34 };
             self.slid = if goal > self.slid {
                 (self.slid + step).min(1.0)
@@ -1274,6 +1286,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.skip_intro() {
+            cx.notify();
+            return;
+        }
         let control = event.keystroke.modifiers.control;
         match event.keystroke.key.as_str() {
             "escape" => {
@@ -1288,6 +1304,16 @@ impl Workspace {
             "o" if control => self.pick_folder(window, cx),
             _ => {}
         }
+    }
+
+    /// Lets the opening screen fade at once. Returns whether it was in front.
+    pub fn skip_intro(&mut self) -> bool {
+        let intro = self.intro.as_mut().filter(|intro| intro.is_in_front());
+        intro.map(Intro::skip).is_some()
+    }
+
+    pub fn shows_intro(&self) -> bool {
+        self.intro.is_some()
     }
 
     /// Opens or closes a dialog. A question that is still being looked up will not come any

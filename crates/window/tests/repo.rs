@@ -271,7 +271,7 @@ fn has(view: &Workspace, path: &str, is_right: impl Fn(&Change) -> bool) -> bool
 /// Opens a repo in a hidden window and only looks at it.
 async fn look(folder: PathBuf, cx: &mut AsyncApp) -> Result<()> {
     let started = std::time::Instant::now();
-    let user = open_window(Source::Folder(Some(folder)), None, cx).await?;
+    let user = open_window(Source::Folder(Some(folder)), None, false, cx).await?;
     user.picture("look", cx)?;
     user.sees(cx, "the repo", |view| view.open.is_some())
         .await?;
@@ -300,11 +300,13 @@ async fn look(folder: PathBuf, cx: &mut AsyncApp) -> Result<()> {
 async fn open_window(
     source: Source,
     recent_file: Option<PathBuf>,
+    intro: bool,
     cx: &mut AsyncApp,
 ) -> Result<User> {
     let options = Options {
         source,
         bench: None,
+        intro,
         recent_file,
     };
     let window = cx
@@ -332,9 +334,29 @@ async fn open_window(
 }
 
 async fn a_day_of_work(place: &Path, cx: &mut AsyncApp) -> Result<()> {
+    // A click or a key skips the opening screen, and does nothing else.
+    for by_key in [false, true] {
+        let user = open_window(Source::Folder(None), None, true, cx).await?;
+        if by_key {
+            user.presses(&["escape"], cx)?;
+        } else {
+            user.clicks(|w, h| (w / 2.0, h / 2.0), cx)?;
+        }
+        user.does(cx, |view, _, _| {
+            assert!(view.shows_intro(), "it still fades");
+            assert!(!view.skip_intro(), "it is skipped already");
+            assert!(!view.loading && view.dialog.is_none());
+        })?;
+        user.picture("intro_over", cx)?;
+        user.does(cx, |view, window, _| {
+            assert!(!view.shows_intro());
+            window.remove_window();
+        })?;
+    }
+
     let repo = make_repo(place)?;
     let recent_file = place.join("recent.txt");
-    let user = open_window(Source::Folder(None), Some(recent_file.clone()), cx).await?;
+    let user = open_window(Source::Folder(None), Some(recent_file.clone()), false, cx).await?;
     user.picture("0_welcome", cx)?;
 
     // A folder without a repo says why.

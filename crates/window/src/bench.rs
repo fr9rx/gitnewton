@@ -15,6 +15,8 @@ pub enum Scene {
     Zoom,
     /// Scroll the long diff.
     Diff,
+    /// The opening screen, from the first frame.
+    Intro,
 }
 
 impl Scene {
@@ -24,6 +26,7 @@ impl Scene {
             "hover" => Self::Hover,
             "zoom" => Self::Zoom,
             "diff" => Self::Diff,
+            "intro" => Self::Intro,
             _ => return None,
         })
     }
@@ -57,17 +60,17 @@ impl Bench {
     /// Records a frame. Returns the time since the start, or nothing when it is over.
     pub fn frame(&mut self) -> Option<f32> {
         // Let the window settle first.
-        const WARM_UP: f32 = 1.5;
+        let warm_up = if self.scene == Scene::Intro { 0.0 } else { 1.5 };
         let now = Instant::now();
         let started = *self.started.get_or_insert(now);
         let time = (now - started).as_secs_f32();
         if let Some(last) = self.last.replace(now)
-            && time > WARM_UP
+            && time > warm_up
         {
             self.intervals.push((now - last).as_secs_f32() * 1000.0);
             self.gpu.push(gitnewton_glass::stats().gpu_ms);
         }
-        if time < self.seconds + WARM_UP {
+        if time < self.seconds + warm_up {
             return Some(time);
         }
         if let Err(error) = std::fs::write(&self.report, self.summary()) {
@@ -139,7 +142,7 @@ impl Bench {
                 let out = (time as u64).is_multiple_of(2);
                 motion.wheel(at, if out { 14.0 } else { -14.0 });
             }
-            Scene::Diff => {}
+            Scene::Diff | Scene::Intro => {}
         }
     }
 

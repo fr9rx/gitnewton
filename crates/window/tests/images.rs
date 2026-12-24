@@ -40,7 +40,9 @@ fn main() {
         cx.set_quit_mode(QuitMode::Explicit);
         gitnewton::init(cx).unwrap();
         cx.spawn(async move |cx| {
-            let tests: [(&str, fn(&mut Stage, &mut App) -> Result<()>); 7] = [
+            type Test = fn(&mut Stage, &mut App) -> Result<()>;
+            let tests: [(&str, Test); 8] = [
+                ("opening", opening),
                 ("rest", rest),
                 ("branch_light", branch_light),
                 ("commit_light", commit_light),
@@ -51,7 +53,7 @@ fn main() {
             ];
             for (name, test) in tests {
                 let commits = (name == "long_history").then_some(5_000);
-                let result = match Stage::open(commits, cx).await {
+                let result = match Stage::open(commits, name == "opening", cx).await {
                     Ok(mut stage) => cx.update(|cx| {
                         let result = test(&mut stage, cx);
                         stage
@@ -90,7 +92,7 @@ fn main() {
 /// Resizes the window, minimises and restores it, and moves it between display scales, the way
 /// Windows tells it to. Not inside an update, because the messages reach the app at once.
 async fn window_changes(cx: &mut gpui::AsyncApp) -> Result<()> {
-    let mut stage = Stage::open(None, cx).await?;
+    let mut stage = Stage::open(None, false, cx).await?;
     let window = cx.update(|cx| {
         stage.picture("before_changes", cx)?;
         stage.window.update(cx, |_, window, _| {
@@ -161,13 +163,14 @@ struct Stage {
 }
 
 impl Stage {
-    async fn open(commits: Option<usize>, cx: &mut gpui::AsyncApp) -> Result<Self> {
+    async fn open(commits: Option<usize>, intro: bool, cx: &mut gpui::AsyncApp) -> Result<Self> {
         let options = Options {
             source: Source::Sample {
                 tree: commits.map_or_else(sample::mockup, sample::generated),
                 diff_lines: 10_000,
             },
             bench: None,
+            intro,
             recent_file: None,
         };
         let window = cx
@@ -335,6 +338,38 @@ fn is_green(color: [f32; 3]) -> bool {
 fn on_main(stage: &Stage, picture: &Picture, column: f32, cx: &App) -> [f32; 3] {
     let [x, y] = stage.place([column * 104.0, 0.0], cx);
     picture.at(x, y)
+}
+
+/// The opening screen at some moments, and that the app is there when it is over.
+fn opening(stage: &mut Stage, cx: &mut App) -> Result<()> {
+    let mut passed = 0;
+    for frame in [6, 20, 34, 39, 44, 52, 62, 70, 100, 114, 122] {
+        stage.pass(frame - passed, cx)?;
+        let picture = stage.picture(&format!("opening_{frame:03}"), cx)?;
+        // Drawing it was a frame, too.
+        passed = frame + 1;
+        let [width, height] = stage.size(cx)?.map(|length| length as f32);
+        let row = picture.line([0.0, height * 0.47], [width, height * 0.47]);
+        let is_blue = |c: &[f32; 3]| c[2] > 200.0 && c[0] < 100.0;
+        let is_red = |c: &[f32; 3]| c[0] > 200.0 && c[2] < 120.0;
+        if frame == 6 {
+            let bright = row.iter().filter(|c| c[1] > 120.0).count();
+            ensure!(bright < 20, "it starts as a dark sky: {bright}");
+        }
+        if frame == 100 {
+            let low = height * 0.47 + 40.0;
+            let row = picture.line([0.0, low], [width, low]);
+            let high = height * 0.47 - 50.0;
+            let top = picture.line([0.0, high], [width, high]);
+            ensure!(row.iter().any(is_blue), "the logo's blue point is there");
+            ensure!(top.iter().any(is_red), "and its red one");
+            let letters = row.iter().filter(|c| c[0] > 200.0 && c[2] > 200.0).count();
+            ensure!(letters > 40, "so is the name: {letters}");
+        }
+    }
+    stage.pass(60, cx)?;
+    ensure!(!stage.view.read(cx).shows_intro(), "it is over");
+    rest(stage, cx)
 }
 
 fn rest(stage: &mut Stage, cx: &mut App) -> Result<()> {

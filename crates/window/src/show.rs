@@ -13,6 +13,7 @@ use crate::{
     SANS, background,
     grow::grow,
     ink,
+    intro::Intro,
     motion::{BAR_HEIGHT, Motion, TIP_HEIGHT, TIP_WIDTH, Target, Tip},
     parts::{Tone, button, counts, glass, lighter, quiet_button, shadow, some, title},
     soft, solid,
@@ -34,7 +35,7 @@ impl Render for Workspace {
         let has_tree = !self.motion.tree.commits.is_empty();
         let has_repo = self.open.is_some() || self.is_sample();
         let panel = self.panel.filter(|_| self.slid > 0.0);
-        div()
+        let window = div()
             .size_full()
             .relative()
             .overflow_hidden()
@@ -46,7 +47,11 @@ impl Render for Workspace {
             .font_family(SANS)
             .text_size(px(16.0))
             .line_height(px(22.4))
-            .text_color(ink())
+            .text_color(ink());
+        if self.intro.as_ref().is_some_and(Intro::hides_app) {
+            return window.children(self.opening(cx));
+        }
+        window
             .child(self.tree(cx))
             .when(has_repo && !has_tree, |window| {
                 window.child(self.no_commits_yet(cx))
@@ -64,10 +69,36 @@ impl Render for Workspace {
             }))
             .children(self.dialog(cx))
             .children(self.message_box(cx))
+            .children(self.opening(cx))
     }
 }
 
 impl Workspace {
+    fn opening(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let intro = self.intro.clone()?;
+        let is_in_front = intro.is_in_front();
+        let picture = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| intro.paint(bounds, window, cx),
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .when(is_in_front, |cover| {
+                    cover.occlude().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.skip_intro();
+                            cx.notify();
+                        }),
+                    )
+                })
+                .child(picture.size_full())
+                .into_any_element(),
+        )
+    }
+
     fn tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let opacities: Vec<f32> = (0..self.motion.tree.branches.len())
             .map(|branch| self.motion.name_opacity(branch))
