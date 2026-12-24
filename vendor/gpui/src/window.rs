@@ -1,3 +1,4 @@
+// Changed for gitnewton: adds `paint_glass` and `with_text_transformation`.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1540,6 +1541,7 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    pub(crate) text_transformation: TransformationMatrix,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2749,6 +2751,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            text_transformation: TransformationMatrix::unit(),
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -5599,6 +5602,47 @@ impl Window {
         }
     }
 
+    /// gitnewton: paint an item that the renderer's glass drawer knows how to draw.
+    ///
+    /// `bounds` is everything the item draws on, including its shadow.
+    pub fn paint_glass(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        item: Arc<dyn std::any::Any + Send + Sync>,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.cover_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(crate::PaintGlass {
+            order: 0,
+            bounds,
+            content_mask,
+            item,
+        });
+    }
+
+    /// gitnewton: scale the text painted by `f` around `origin`, without laying it
+    /// out or rasterizing it again. Meant for short animations.
+    pub fn with_text_transformation<R>(
+        &mut self,
+        scale: f32,
+        origin: Point<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+
+        let origin = origin.scale(self.scale_factor());
+        let previous = self.text_transformation;
+        self.text_transformation = TransformationMatrix {
+            rotation_scale: [[scale, 0.0], [0.0, scale]],
+            translation: [origin.x.0 * (1.0 - scale), origin.y.0 * (1.0 - scale)],
+        };
+        let result = f(self);
+        self.text_transformation = previous;
+        result
+    }
+
     /// Paint the given `Path` into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -5725,7 +5769,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation: self.text_transformation,
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5735,7 +5779,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation: self.text_transformation,
                 });
             }
         }

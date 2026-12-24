@@ -1,3 +1,4 @@
+// Changed for gitnewton: adds the `PaintGlass` primitive.
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
@@ -64,6 +65,8 @@ pub struct Scene {
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
+    // gitnewton: glass
+    pub glass: Vec<PaintGlass>,
     animations: Vec<SpriteAnimation>,
 }
 
@@ -83,6 +86,7 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.native_views.clear();
+        self.glass.clear();
         self.animations.clear();
     }
 
@@ -138,7 +142,7 @@ impl Scene {
             primitives: SmallVec::new(),
             bounds: Bounds::default(),
             max_kind: PrimitiveKind::Shadow,
-            max_shared_kind: PrimitiveKind::NativeView,
+            max_shared_kind: PrimitiveKind::Glass,
             has_native_view: false,
         });
         self.paint_operations.push(PaintOperation::StartLayer);
@@ -202,7 +206,7 @@ impl Scene {
         };
         let mut bounds = first.clipped_bounds();
         let mut max_kind = PrimitiveKind::Shadow;
-        let mut max_shared_kind = PrimitiveKind::NativeView;
+        let mut max_shared_kind = PrimitiveKind::Glass;
         for primitive in &primitives {
             let kind = primitive.kind();
             bounds = bounds.join(&primitive.clipped_bounds());
@@ -280,6 +284,7 @@ impl Scene {
                 order,
                 ..native_view
             }),
+            Primitive::Glass(glass) => self.glass.push(PaintGlass { order, ..glass }),
         }
     }
 
@@ -323,6 +328,7 @@ impl Scene {
         self.native_views
             .sort_by_key(|native_view| native_view.order);
         self.keep_first_painted_native_views();
+        self.glass.sort_by_key(|glass| glass.order);
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
         if !self.animations.is_empty() {
@@ -389,6 +395,8 @@ impl Scene {
             surfaces_iter: self.surfaces.iter().peekable(),
             native_views_start: 0,
             native_views_iter: self.native_views.iter().peekable(),
+            glass_start: 0,
+            glass_iter: self.glass.iter().peekable(),
         }
     }
 }
@@ -463,6 +471,8 @@ pub(crate) enum PrimitiveKind {
     PolychromeSprite,
     Surface,
     NativeView,
+    // gitnewton: last, so glass is drawn over everything that shares its order.
+    Glass,
 }
 
 impl PrimitiveKind {
@@ -477,6 +487,8 @@ impl PrimitiveKind {
             Self::MonochromeSprite => Self::Underline,
             Self::SubpixelSprite => Self::MonochromeSprite,
             Self::PolychromeSprite => Self::SubpixelSprite,
+            // Glass shows what is behind it, so overlapping glass needs its own order.
+            Self::Glass => Self::NativeView,
             kind => kind,
         }
     }
@@ -500,6 +512,7 @@ pub enum Primitive {
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
     NativeView(PaintNativeView),
+    Glass(PaintGlass),
 }
 
 #[expect(missing_docs)]
@@ -515,6 +528,7 @@ impl Primitive {
             Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
             Primitive::Surface(_) => PrimitiveKind::Surface,
             Primitive::NativeView(_) => PrimitiveKind::NativeView,
+            Primitive::Glass(_) => PrimitiveKind::Glass,
         }
     }
 
@@ -529,6 +543,7 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
             Primitive::NativeView(native_view) => &native_view.bounds,
+            Primitive::Glass(glass) => &glass.bounds,
         }
     }
 
@@ -557,6 +572,7 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
             Primitive::NativeView(native_view) => &native_view.content_mask,
+            Primitive::Glass(glass) => &glass.content_mask,
         }
     }
 }
@@ -587,6 +603,8 @@ struct BatchIterator<'a> {
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
     native_views_start: usize,
     native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
+    glass_start: usize,
+    glass_iter: Peekable<slice::Iter<'a, PaintGlass>>,
 }
 
 impl<'a> Iterator for BatchIterator<'a> {
@@ -628,6 +646,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                     .peek()
                     .map(|native_view| native_view.order),
                 PrimitiveKind::NativeView,
+            ),
+            (
+                self.glass_iter.peek().map(|glass| glass.order),
+                PrimitiveKind::Glass,
             ),
         ];
         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
@@ -790,6 +812,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                     native_views_start..native_views_end,
                 ))
             }
+            PrimitiveKind::Glass => {
+                let glass_start = self.glass_start;
+                let mut glass_end = glass_start + 1;
+                self.glass_iter.next();
+                while self
+                    .glass_iter
+                    .next_if(|glass| (glass.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    glass_end += 1;
+                }
+                self.glass_start = glass_end;
+                Some(PrimitiveBatch::Glass(glass_start..glass_end))
+            }
         }
     }
 }
@@ -823,6 +859,7 @@ pub enum PrimitiveBatch {
     },
     Surfaces(Range<usize>),
     NativeViews(Range<usize>),
+    Glass(Range<usize>),
 }
 
 impl PrimitiveBatch {
@@ -856,6 +893,7 @@ impl PrimitiveBatch {
             }
             Self::Surfaces(range) => format!("surfaces ({})", range.len()),
             Self::NativeViews(range) => format!("native views ({})", range.len()),
+            Self::Glass(range) => format!("glass ({})", range.len()),
         }
     }
 }
@@ -1205,6 +1243,28 @@ pub struct PaintNativeView {
 impl From<PaintNativeView> for Primitive {
     fn from(native_view: PaintNativeView) -> Self {
         Primitive::NativeView(native_view)
+    }
+}
+
+/// gitnewton: something drawn by the glass drawer installed in the renderer.
+///
+/// GPUI only orders and clips it. What it looks like is up to the drawer, which
+/// knows the real type of `item`.
+#[derive(Clone)]
+pub struct PaintGlass {
+    /// The position among the scene's other primitives.
+    pub order: DrawOrder,
+    /// Everything the item draws on, including its shadow.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The clip applied to the item.
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// What to draw.
+    pub item: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl From<PaintGlass> for Primitive {
+    fn from(glass: PaintGlass) -> Self {
+        Primitive::Glass(glass)
     }
 }
 
