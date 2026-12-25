@@ -1,0 +1,85 @@
+# Builds the Windows installer and tries it out. Runs only for version tags such as v6.0.2.
+name: Windows installer
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The app shows the version from Cargo.toml, so a different tag would be misleading.
+      - name: Check that the tag is the version in Cargo.toml
+        run: |
+          $package = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages |
+            Where-Object name -eq 'gitnewton-setup'
+          if ($env:GITHUB_REF_NAME -ne "v$($package.version)") {
+            throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $($package.version). Change the version first, then tag."
+          }
+
+      - name: Build the installer
+        run: ./scripts/build-installer.ps1
+
+      - name: Install, open and uninstall
+        timeout-minutes: 5
+        run: |
+          function Assert-That([bool] $Condition, [string] $What) {
+            if (-not $Condition) { throw "Failed: $What" }
+            Write-Host "OK: $What"
+          }
+          function Invoke-Quietly([string] $File) {
+            $errors = Join-Path $env:RUNNER_TEMP 'errors.txt'
+            $process = Start-Process $File '--quiet' -Wait -PassThru -RedirectStandardError $errors
+            Get-Content $errors | Write-Host
+            Assert-That ($process.ExitCode -eq 0) "$(Split-Path $File -Leaf) finished without an error"
+          }
+
+          $folder = "$env:LOCALAPPDATA\Programs\gitnewton"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\gitnewton'
+          $installed = @(
+            "$folder\gitnewton.exe"
+            "$folder\uninstall.exe"
+            "$([Environment]::GetFolderPath('Programs'))\gitnewton.lnk"
+            "$([Environment]::GetFolderPath('Desktop'))\gitnewton.lnk"
+            $key
+          )
+
+          Invoke-Quietly "$PWD\target\gitnewton-setup.exe"
+          foreach ($path in $installed) { Assert-That (Test-Path $path) "$path is there" }
+          $version = (Get-ItemProperty $key).DisplayVersion
+          Assert-That ("v$version" -eq $env:GITHUB_REF_NAME) "Windows lists version $version"
+
+          $app = Start-Process "$folder\gitnewton.exe" '--sample' -PassThru
+          $deadline = (Get-Date).AddSeconds(30)
+          do {
+            Start-Sleep -Milliseconds 500
+            $app.Refresh()
+          } until ($app.HasExited -or $app.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
+          Assert-That (-not $app.HasExited -and $app.MainWindowHandle -ne 0) 'gitnewton opens a window'
+          Start-Sleep -Seconds 5
+          $app.Refresh()
+          Assert-That (-not $app.HasExited -and $app.Responding) 'gitnewton still runs and answers after 5 seconds'
+          $app.Kill()
+          $app.WaitForExit()
+
+          Invoke-Quietly "$folder\uninstall.exe"
+          foreach ($path in $installed + $folder) { Assert-That (-not (Test-Path $path)) "$path is gone" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gitnewton-setup-${{ github.ref_name }}
+          path: target/gitnewton-setup.exe
+          if-no-files-found: error

@@ -70,6 +70,25 @@ Run the tests:
 cargo test --release -j 4 -p gitnewton-core -p gitnewton-glass -p gitnewton
 ```
 
+## Make a new version
+
+Change `version` in [Cargo.toml](Cargo.toml), run `cargo check` so that `Cargo.lock` follows, and
+commit both. Then push a tag with the same version, for example:
+
+```powershell
+git tag v6.0.2
+```
+
+```powershell
+git push origin main v6.0.2
+```
+
+Only such a tag starts the [installer workflow](.github/workflows/installer.yml). It builds the
+installer on GitHub, then installs, opens and uninstalls the app there to check that it works. The
+installer is at the bottom of the run's page, under
+[Actions](https://github.com/fr9rx/gitnewton/actions). If the tag and the version in `Cargo.toml`
+differ, the run stops and says so.
+
 ## Where things are
 
 | Folder | What is in it |
