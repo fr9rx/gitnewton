@@ -1,4 +1,5 @@
-# Builds the Windows installer and tries it out. Runs only for version tags such as v6.0.2.
+# Builds the Windows installer, tries it out and publishes it as a release.
+# Runs only for version tags such as v6.0.2.
 name: Windows installer
 
 on:
@@ -83,3 +84,24 @@ jobs:
           name: gitnewton-setup-${{ github.ref_name }}
           path: target/gitnewton-setup.exe
           if-no-files-found: error
+
+  # Apart from the build, so only this job may write to the repo.
+  release:
+    needs: installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: gitnewton-setup-${{ github.ref_name }}
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" gitnewton-setup.exe \
+            --verify-tag --title "gitnewton $GITHUB_REF_NAME" --generate-notes \
+            --notes "Download \`gitnewton-setup.exe\` and run it. It is not signed, so Windows may show a warning."

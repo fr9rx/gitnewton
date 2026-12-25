@@ -18,7 +18,7 @@
   - [ ] Part 2: falling apple, and throwing the tree
 - [x] Installer for one Windows user: `scripts/build-installer.ps1` makes
       `target/gitnewton-setup.exe`. Not signed, so Windows may warn about it on another PC.
-      A version tag such as `v6.0.2` builds and checks it on GitHub
+      A version tag such as `v6.0.2` builds and checks it on GitHub, then publishes it as a release
 
 ## Later
 

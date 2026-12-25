@@ -29,6 +29,13 @@ graphics chip. There is no web view in it.
 It is an early version. Issues, notifications and GitHub Actions are not in the app yet; see
 [TASKS.md](TASKS.md) for progress.
 
+## Install it
+
+Download
+[gitnewton-setup.exe](https://github.com/fr9rx/gitnewton/releases/latest/download/gitnewton-setup.exe)
+and run it. It installs for your account only, so it doesn't need an administrator. It is not
+signed, so Windows may show a warning. Remove the app in Windows Settings, like any other.
+
 ## What you need
 
 - 64-bit Windows. It is developed and measured on Windows 10.
@@ -61,9 +68,6 @@ Make the installer, `target\gitnewton-setup.exe`:
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
-It installs for your account only, so it doesn't need an administrator. It is not signed, so
-Windows may show a warning. Remove the app in Windows Settings, like any other.
-
 Run the tests:
 
 ```powershell
@@ -84,9 +88,9 @@ git push origin main v6.0.2
 ```
 
 Only such a tag starts the [installer workflow](.github/workflows/installer.yml). It builds the
-installer on GitHub, then installs, opens and uninstalls the app there to check that it works. The
-installer is at the bottom of the run's page, under
-[Actions](https://github.com/fr9rx/gitnewton/actions). If the tag and the version in `Cargo.toml`
+installer on GitHub, then installs, opens and uninstalls the app there to check that it works. If
+all of that passes, it publishes the installer as a
+[release](https://github.com/fr9rx/gitnewton/releases). If the tag and the version in `Cargo.toml`
 differ, the run stops and says so.
 
 ## Where things are
